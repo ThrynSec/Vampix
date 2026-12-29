@@ -1,0 +1,486 @@
+/// Affinity-style Frame Text & Shape Text engine for Vampix.
+///
+/// Features word-wrapping inside rectangular frames or custom vector shapes
+/// (Square, Circle, Triangle), non-destructive reflow on resize, proportional
+/// font+frame scaling via detached handle, font families, variable font axes
+/// (weight, width, slant), Bold/Italic/Underline/Strikethrough, horizontal &
+/// vertical alignment (including justification), leading, bulleted/numbered
+/// lists, and saved Character/Paragraph style presets.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+    JustifyLeft,
+    JustifyCenter,
+    JustifyRight,
+    JustifyAll,
+}
+
+@derive(Eq, Show, Copy)
+pub enum TextVAlign {
+    Top,
+    Center,
+    Bottom,
+    Justify,
+}
+
+@derive(Eq, Show, Copy)
+pub enum FontFamily {
+    Sans,
+    Serif,
+    Mono,
+    Display,
+}
+
+@derive(Eq, Show, Copy)
+pub enum TextListStyle {
+    None,
+    Bulleted,
+    Numbered,
+}
+
+@derive(Eq, Show, Copy)
+pub enum TextStylePreset {
+    Body,
+    Heading,
+    Subheading,
+    Caption,
+}
+
+@derive(Show)
+pub struct TextFrame {
+    content: str,
+    box_w: u32,
+    box_h: u32,
+    shape_clip: Option<BasicShape>,
+    font_family: FontFamily,
+    font_size: f32,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    var_weight: u32,
+    var_width: u32,
+    var_slant: i32,
+    h_align: TextAlign,
+    v_align: TextVAlign,
+    leading: f32,
+    list_style: TextListStyle,
+    preset: TextStylePreset,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+pub fn text_align_name(a: TextAlign) -> str {
+    match a {
+        .Left => "L",
+        .Center => "C",
+        .Right => "R",
+        .JustifyLeft => "JL",
+        .JustifyCenter => "JC",
+        .JustifyRight => "JR",
+        .JustifyAll => "JA",
+    }
+}
+
+pub fn text_valign_name(v: TextVAlign) -> str {
+    match v {
+        .Top => "Top",
+        .Center => "Mid",
+        .Bottom => "Bot",
+        .Justify => "Just",
+    }
+}
+
+pub fn font_family_name(f: FontFamily) -> str {
+    match f {
+        .Sans => "Sans",
+        .Serif => "Serif",
+        .Mono => "Mono",
+        .Display => "Display",
+    }
+}
+
+pub fn text_list_name(l: TextListStyle) -> str {
+    match l {
+        .None => "No List",
+        .Bulleted => "Bullets",
+        .Numbered => "1. 2. 3.",
+    }
+}
+
+pub fn text_preset_name(p: TextStylePreset) -> str {
+    match p {
+        .Body => "Body",
+        .Heading => "H1",
+        .Subheading => "H2",
+        .Caption => "Caption",
+    }
+}
+
+pub fn TextFrame.clone_frame(tf: TextFrame) -> TextFrame {
+    TextFrame {
+        content: tf.content.clone(),
+        box_w: tf.box_w,
+        box_h: tf.box_h,
+        shape_clip: tf.shape_clip,
+        font_family: tf.font_family,
+        font_size: tf.font_size,
+        bold: tf.bold,
+        italic: tf.italic,
+        underline: tf.underline,
+        strikethrough: tf.strikethrough,
+        var_weight: tf.var_weight,
+        var_width: tf.var_width,
+        var_slant: tf.var_slant,
+        h_align: tf.h_align,
+        v_align: tf.v_align,
+        leading: tf.leading,
+        list_style: tf.list_style,
+        preset: tf.preset,
+        r: tf.r,
+        g: tf.g,
+        b: tf.b,
+        a: tf.a,
+    }
+}
+
+/// 5x7 glyph bitmap packed into 7 rows of 5 bits (bit 4 = leftmost pixel, bit 0 = rightmost).
+priv fn glyph_rows_5x7(ch: u8) -> [u8; 7] {
+    let c: u8 = if ch >= 'a' && ch <= 'z' { ch - 32u8 } else { ch }
+    match c {
+        'A' => [0x0Eu8, 0x11u8, 0x11u8, 0x1Fu8, 0x11u8, 0x11u8, 0x11u8],
+        'B' => [0x1Eu8, 0x11u8, 0x11u8, 0x1Eu8, 0x11u8, 0x11u8, 0x1Eu8],
+        'C' => [0x0Eu8, 0x11u8, 0x10u8, 0x10u8, 0x10u8, 0x11u8, 0x0Eu8],
+        'D' => [0x1Cu8, 0x12u8, 0x11u8, 0x11u8, 0x11u8, 0x12u8, 0x1Cu8],
+        'E' => [0x1Fu8, 0x10u8, 0x10u8, 0x1Eu8, 0x10u8, 0x10u8, 0x1Fu8],
+        'F' => [0x1Fu8, 0x10u8, 0x10u8, 0x1Eu8, 0x10u8, 0x10u8, 0x10u8],
+        'G' => [0x0Eu8, 0x11u8, 0x10u8, 0x17u8, 0x11u8, 0x11u8, 0x0Fu8],
+        'H' => [0x11u8, 0x11u8, 0x11u8, 0x1Fu8, 0x11u8, 0x11u8, 0x11u8],
+        'I' => [0x0Eu8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x0Eu8],
+        'J' => [0x07u8, 0x02u8, 0x02u8, 0x02u8, 0x12u8, 0x12u8, 0x0Cu8],
+        'K' => [0x11u8, 0x12u8, 0x14u8, 0x18u8, 0x14u8, 0x12u8, 0x11u8],
+        'L' => [0x10u8, 0x10u8, 0x10u8, 0x10u8, 0x10u8, 0x10u8, 0x1Fu8],
+        'M' => [0x11u8, 0x1Bu8, 0x15u8, 0x15u8, 0x11u8, 0x11u8, 0x11u8],
+        'N' => [0x11u8, 0x19u8, 0x15u8, 0x13u8, 0x11u8, 0x11u8, 0x11u8],
+        'O' => [0x0Eu8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x0Eu8],
+        'P' => [0x1Eu8, 0x11u8, 0x11u8, 0x1Eu8, 0x10u8, 0x10u8, 0x10u8],
+        'Q' => [0x0Eu8, 0x11u8, 0x11u8, 0x11u8, 0x15u8, 0x12u8, 0x0Du8],
+        'R' => [0x1Eu8, 0x11u8, 0x11u8, 0x1Eu8, 0x14u8, 0x12u8, 0x11u8],
+        'S' => [0x0Fu8, 0x10u8, 0x10u8, 0x0Eu8, 0x01u8, 0x01u8, 0x1Eu8],
+        'T' => [0x1Fu8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x04u8],
+        'U' => [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x0Eu8],
+        'V' => [0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x11u8, 0x0Au8, 0x04u8],
+        'W' => [0x11u8, 0x11u8, 0x11u8, 0x15u8, 0x15u8, 0x1Bu8, 0x11u8],
+        'X' => [0x11u8, 0x11u8, 0x0Au8, 0x04u8, 0x0Au8, 0x11u8, 0x11u8],
+        'Y' => [0x11u8, 0x11u8, 0x0Au8, 0x04u8, 0x04u8, 0x04u8, 0x04u8],
+        'Z' => [0x1Fu8, 0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x1Fu8],
+        '0' => [0x0Eu8, 0x11u8, 0x13u8, 0x15u8, 0x19u8, 0x11u8, 0x0Eu8],
+        '1' => [0x04u8, 0x0Cu8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x0Eu8],
+        '2' => [0x0Eu8, 0x11u8, 0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x1Fu8],
+        '3' => [0x1Eu8, 0x01u8, 0x01u8, 0x0Eu8, 0x01u8, 0x01u8, 0x1Eu8],
+        '4' => [0x02u8, 0x06u8, 0x0Au8, 0x12u8, 0x1Fu8, 0x02u8, 0x02u8],
+        '5' => [0x1Fu8, 0x10u8, 0x1Eu8, 0x01u8, 0x01u8, 0x11u8, 0x0Eu8],
+        '6' => [0x06u8, 0x08u8, 0x10u8, 0x1Eu8, 0x11u8, 0x11u8, 0x0Eu8],
+        '7' => [0x1Fu8, 0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x08u8, 0x08u8],
+        '8' => [0x0Eu8, 0x11u8, 0x11u8, 0x0Eu8, 0x11u8, 0x11u8, 0x0Eu8],
+        '9' => [0x0Eu8, 0x11u8, 0x11u8, 0x0Fu8, 0x01u8, 0x02u8, 0x0Cu8],
+        '!' => [0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x04u8, 0x00u8, 0x04u8],
+        '?' => [0x0Eu8, 0x11u8, 0x01u8, 0x02u8, 0x04u8, 0x00u8, 0x04u8],
+        '.' => [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x0Cu8, 0x0Cu8],
+        ',' => [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x04u8, 0x04u8, 0x08u8],
+        ':' => [0x00u8, 0x04u8, 0x04u8, 0x00u8, 0x04u8, 0x04u8, 0x00u8],
+        ';' => [0x00u8, 0x04u8, 0x04u8, 0x00u8, 0x04u8, 0x04u8, 0x08u8],
+        '-' => [0x00u8, 0x00u8, 0x00u8, 0x1Fu8, 0x00u8, 0x00u8, 0x00u8],
+        '+' => [0x00u8, 0x04u8, 0x04u8, 0x1Fu8, 0x04u8, 0x04u8, 0x00u8],
+        '=' => [0x00u8, 0x00u8, 0x1Fu8, 0x00u8, 0x1Fu8, 0x00u8, 0x00u8],
+        '/' => [0x01u8, 0x01u8, 0x02u8, 0x04u8, 0x08u8, 0x10u8, 0x10u8],
+        '(' => [0x02u8, 0x04u8, 0x08u8, 0x08u8, 0x08u8, 0x04u8, 0x02u8],
+        ')' => [0x08u8, 0x04u8, 0x02u8, 0x02u8, 0x02u8, 0x04u8, 0x08u8],
+        '[' => [0x0Eu8, 0x08u8, 0x08u8, 0x08u8, 0x08u8, 0x08u8, 0x0Eu8],
+        ']' => [0x0Eu8, 0x02u8, 0x02u8, 0x02u8, 0x02u8, 0x02u8, 0x0Eu8],
+        '#' => [0x0Au8, 0x0Au8, 0x1Fu8, 0x0Au8, 0x1Fu8, 0x0Au8, 0x0Au8],
+        '%' => [0x18u8, 0x19u8, 0x02u8, 0x04u8, 0x08u8, 0x13u8, 0x03u8],
+        '&' => [0x0Cu8, 0x12u8, 0x14u8, 0x08u8, 0x15u8, 0x12u8, 0x0Du8],
+        '*' => [0x00u8, 0x04u8, 0x15u8, 0x0Eu8, 0x15u8, 0x04u8, 0x00u8],
+        '@' => [0x0Eu8, 0x11u8, 0x17u8, 0x15u8, 0x17u8, 0x10u8, 0x0Eu8],
+        '_' => [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x1Fu8],
+        '\'' => [0x04u8, 0x04u8, 0x08u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8],
+        '"' => [0x0Au8, 0x0Au8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8],
+        ' ' => [0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8],
+        _ => [0x0Eu8, 0x11u8, 0x01u8, 0x06u8, 0x04u8, 0x00u8, 0x04u8],
+    }
+}
+
+priv fn glyph_sample_styled(rows: [u8; 7], u: f32, v: f32, bold: bool, slant: f32, serif: bool) -> f32 {
+    let su: f32 = u + (0.5f32 - v) * slant
+    if su < 0.0f32 || su > 1.0f32 { return 0.0f32 }
+    let gx: f32 = su * 5.0f32 - 0.5f32
+    let gy: f32 = v * 7.0f32 - 0.5f32
+    let x0: i64 = if gx < 0.0f32 { (gx - 1.0f32).to_i64() } else { gx.to_i64() }
+    let y0: i64 = if gy < 0.0f32 { (gy - 1.0f32).to_i64() } else { gy.to_i64() }
+    let fx: f32 = gx - x0.to_f32()
+    let fy: f32 = gy - y0.to_f32()
+    let sum: f32 = 0.0f32
+    for dy in 0i64..2i64 {
+        let wy: f32 = if dy == 0i64 { 1.0f32 - fy } else { fy }
+        let sy: i64 = y0 + dy
+        for dx in 0i64..2i64 {
+            let wx: f32 = if dx == 0i64 { 1.0f32 - fx } else { fx }
+            let sx: i64 = x0 + dx
+            let hit: bool = if sy >= 0i64 && sy < 7i64 && sx >= 0i64 && sx < 5i64 {
+                let row: u8 = rows[sy.to_u64()]
+                let bit: u8 = (row >> (4u32 - sx.to_u32()).to_u8()) & 1u8
+                if bit != 0u8 {
+                    true
+                } else if bold && sx > 0i64 {
+                    ((row >> (4u32 - (sx - 1i64).to_u32()).to_u8()) & 1u8) != 0u8
+                } else if serif && (sy == 0i64 || sy == 6i64) && sx > 0i64 && sx < 4i64 {
+                    (((row >> (4u32 - (sx - 1i64).to_u32()).to_u8()) & 1u8) != 0u8)
+                        || (((row >> (4u32 - (sx + 1i64).to_u32()).to_u8()) & 1u8) != 0u8)
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+            if hit { sum += wx * wy }
+        }
+    }
+    let sharp: f32 = (sum - 0.30f32) * 2.6f32
+    if sharp < 0.0f32 { 0.0f32 } else if sharp > 1.0f32 { 1.0f32 } else { sharp }
+}
+
+/// Computes the horizontal usable span `(left_x, span_w)` at vertical coordinate `y`
+/// inside a rectangular or Shape Text container (`Square`, `Circle`, `Triangle`).
+priv fn shape_line_span(shape: Option<BasicShape>, bw: u32, bh: u32, y: u32, pad: u32) -> (u32, u32) {
+    let wf: f32 = bw.to_f32()
+    let hf: f32 = bh.to_f32()
+    let base_w: u32 = if bw > pad * 2u32 { bw - pad * 2u32 } else { 4u32 }
+    match shape {
+        .None | .Some(.Square) => (pad, base_w),
+        .Some(.Circle) => {
+            let cy: f32 = hf * 0.5f32
+            let ry: f32 = if cy < 1.0f32 { 1.0f32 } else { cy }
+            let ny: f32 = (y.to_f32() - cy) / ry
+            let disc: f32 = 1.0f32 - ny * ny
+            if disc <= 0.05f32 { return (bw / 2u32, 0u32) }
+            let half_w: f32 = (wf * 0.5f32) * std.f32.sqrt(disc)
+            let inset: f32 = half_w - pad.to_f32()
+            if inset <= 4.0f32 { return (bw / 2u32, 0u32) }
+            let lx: i64 = (wf * 0.5f32 - inset).to_i64()
+            let sw: i64 = (inset * 2.0f32).to_i64()
+            (if lx < 0i64 { 0u32 } else { lx.to_u32() }, if sw < 4i64 { 4u32 } else { sw.to_u32() })
+        },
+        .Some(.Triangle) => {
+            let t: f32 = if hf > 1.0f32 { y.to_f32() / hf } else { 1.0f32 }
+            let half_w: f32 = (wf * 0.5f32) * t - pad.to_f32()
+            if half_w <= 4.0f32 { return (bw / 2u32, 0u32) }
+            let lx: i64 = (wf * 0.5f32 - half_w).to_i64()
+            let sw: i64 = (half_w * 2.0f32).to_i64()
+            (if lx < 0i64 { 0u32 } else { lx.to_u32() }, if sw < 4i64 { 4u32 } else { sw.to_u32() })
+        },
+    }
+}
+
+priv fn build_prefixed_content(tf: TextFrame) -> Vec<u8> {
+    let src: Vec<u8> = std.bytes.of_str(tf.content)
+    if tf.list_style == .None { return src }
+    let out: Vec<u8> = []
+    let line_num: u32 = 1u32
+    let at_start: bool = true
+    for i in 0u64..src.len() {
+        if at_start {
+            if tf.list_style == .Bulleted {
+                out.push('*'); out.push(' ')
+            } else {
+                let pfx: Vec<u8> = std.bytes.of_str("${line_num}. ")
+                out.push_bytes(pfx.view_of())
+                line_num += 1u32
+            }
+            at_start = false
+        }
+        out.push(src[i])
+        if src[i] == '\n' { at_start = true }
+    }
+    out
+}
+
+/// Renders a `TextFrame` into a crisp RGBA8 `Layer` at `(ox, oy)`, automatically word-wrapping
+/// inside `tf.box_w x tf.box_h` (or inside `tf.shape_clip` for Shape Text!).
+pub fn render_text_frame_layer(tf: TextFrame, ox: i32, oy: i32) -> Layer {
+    let lw: u32 = if tf.box_w < 16u32 { 16u32 } else if tf.box_w > 4096u32 { 4096u32 } else { tf.box_w }
+    let lh: u32 = if tf.box_h < 16u32 { 16u32 } else if tf.box_h > 4096u32 { 4096u32 } else { tf.box_h }
+    let pixels: Vec<u8> = Vec.filled(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
+
+    let fsz: f32 = if tf.font_size < 8.0f32 { 8.0f32 } else if tf.font_size > 256.0f32 { 256.0f32 } else { tf.font_size }
+    let char_h: u32 = (fsz + 0.5f32).to_i64().to_u32()
+    let fam_w_mul: f32 = match tf.font_family {
+        .Sans => 0.60f32,
+        .Serif => 0.64f32,
+        .Mono => 0.68f32,
+        .Display => 0.74f32,
+    }
+    let width_scale: f32 = (if tf.var_width < 75u32 { 75u32 } else if tf.var_width > 125u32 { 125u32 } else { tf.var_width }).to_f32() * 0.01f32
+    let char_w: u32 = max_u32(4u32, (fsz * fam_w_mul * width_scale + 0.5f32).to_i64().to_u32())
+    let gap_x: u32 = max_u32(1u32, char_w / 5u32)
+    let adv_x: u32 = char_w + gap_x
+    let lead: f32 = if tf.leading < 0.8f32 { 0.8f32 } else if tf.leading > 3.0f32 { 3.0f32 } else { tf.leading }
+    let line_h: u32 = max_u32(char_h + 2u32, (fsz * lead + 0.5f32).to_i64().to_u32())
+    let eff_bold: bool = tf.bold || tf.var_weight >= 600u32
+    let eff_serif: bool = tf.font_family == .Serif
+    let eff_slant: f32 = (if tf.italic { 0.24f32 } else { 0.0f32 }) + tf.var_slant.to_f32() * 0.018f32
+
+    let raw: Vec<u8> = build_prefixed_content(tf)
+    let pad: u32 = 6u32
+
+    // Word-wrap `raw` into lines fitted to the frame (or shape chord) width.
+    let l_starts: Vec<u64> = []
+    let l_lens: Vec<u64> = []
+    let pos: u64 = 0u64
+    let n: u64 = raw.len()
+    let line_idx: u32 = 0u32
+    while pos < n && l_starts.len() < 256u64 {
+        let est_y: u32 = pad + line_idx * line_h + char_h / 2u32
+        let (_, span_w) = shape_line_span(tf.shape_clip, lw, lh, est_y, pad)
+        if span_w < adv_x && tf.shape_clip is .Some(_) && est_y < lh {
+            line_idx += 1u32
+            continue
+        }
+        let max_chars: u64 = max_u32(1u32, span_w / adv_x).to_u64()
+        let start: u64 = pos
+        let last_space: u64 = n
+        let count: u64 = 0u64
+        while pos < n && raw[pos] != '\n' && count < max_chars {
+            if raw[pos] == ' ' { last_space = pos }
+            pos += 1u64
+            count += 1u64
+        }
+        if pos < n && raw[pos] == '\n' {
+            l_starts.push(start)
+            l_lens.push(pos - start)
+            pos += 1u64
+        } else if pos < n && last_space > start && last_space < n {
+            l_starts.push(start)
+            l_lens.push(last_space - start)
+            pos = last_space + 1u64
+        } else {
+            l_starts.push(start)
+            l_lens.push(pos - start)
+        }
+        line_idx += 1u32
+    }
+
+    let total_lines: u64 = l_starts.len()
+    let total_h: u32 = (total_lines.to_u32()) * line_h
+    let avail_h: u32 = if lh > pad * 2u32 { lh - pad * 2u32 } else { 1u32 }
+    let start_y: u32 = match tf.v_align {
+        .Top | .Justify => pad,
+        .Center => pad + (if avail_h > total_h { (avail_h - total_h) / 2u32 } else { 0u32 }),
+        .Bottom => pad + (if avail_h > total_h { avail_h - total_h } else { 0u32 }),
+    }
+    let eff_line_h: u32 = if tf.v_align == .Justify && total_lines > 1u64 && avail_h > char_h {
+        (avail_h - char_h) / (total_lines.to_u32() - 1u32)
+    } else {
+        line_h
+    }
+
+    for li in 0u64..total_lines {
+        let base_y: u32 = start_y + li.to_u32() * eff_line_h
+        if base_y >= lh { break }
+        let (span_x, span_w) = shape_line_span(tf.shape_clip, lw, lh, base_y + char_h / 2u32, pad)
+        if span_w < 4u32 { continue }
+        let lstart: u64 = l_starts[li]
+        let llen: u64 = l_lens[li]
+        let line_px_w: u32 = (llen.to_u32()) * adv_x
+        let base_x: u32 = match tf.h_align {
+            .Left | .JustifyLeft => span_x,
+            .Center | .JustifyCenter => span_x + (if span_w > line_px_w { (span_w - line_px_w) / 2u32 } else { 0u32 }),
+            .Right | .JustifyRight => span_x + (if span_w > line_px_w { span_w - line_px_w } else { 0u32 }),
+            .JustifyAll => span_x,
+        }
+        let is_just: bool = (tf.h_align == .JustifyAll) || ((tf.h_align == .JustifyLeft || tf.h_align == .JustifyCenter || tf.h_align == .JustifyRight) && li + 1u64 < total_lines)
+        let extra_gap: f32 = if is_just && llen > 1u64 && span_w > line_px_w {
+            (span_w - line_px_w).to_f32() / (llen - 1u64).to_f32()
+        } else {
+            0.0f32
+        }
+
+        for ci in 0u64..llen {
+            let ch: u8 = raw[lstart + ci]
+            if ch == ' ' || ch == '\r' { continue }
+            let rows: [u8; 7] = glyph_rows_5x7(ch)
+            let gx0: u32 = base_x + (ci.to_f32() * (adv_x.to_f32() + extra_gap) + 0.5f32).to_i64().to_u32()
+            for py in 0u32..char_h {
+                let dy: u32 = base_y + py
+                if dy >= lh { break }
+                let v: f32 = (py.to_f32() + 0.5f32) / char_h.to_f32()
+                for px in 0u32..char_w {
+                    let dx: u32 = gx0 + px
+                    if dx >= lw { break }
+                    let u: f32 = (px.to_f32() + 0.5f32) / char_w.to_f32()
+                    let cov: f32 = glyph_sample_styled(rows, u, v, eff_bold, eff_slant, eff_serif)
+                    if cov > 0.01f32 {
+                        let pa: u32 = (cov * tf.a.to_u32().to_f32() + 0.5f32).to_i64().to_u32()
+                        let off: u64 = (dy.to_u64() * lw.to_u64() + dx.to_u64()) * 4u64
+                        let final_a: u8 = if pa > 255u32 { 255u8 } else { pa.to_u8() }
+                        if final_a > pixels[off + 3u64] {
+                            pixels[off] = tf.r
+                            pixels[off + 1u64] = tf.g
+                            pixels[off + 2u64] = tf.b
+                            pixels[off + 3u64] = final_a
+                        }
+                    }
+                }
+            }
+        }
+
+        // Underline & Strikethrough decoration lines.
+        let line_end_x: u32 = if base_x + line_px_w < lw { base_x + line_px_w } else { lw }
+        let dec_thick: u32 = max_u32(1u32, char_h / 14u32)
+        if tf.underline && llen > 0u64 {
+            let uy0: u32 = base_y + char_h
+            for t in 0u32..dec_thick {
+                let uy: u32 = uy0 + t
+                if uy >= lh { break }
+                for x in base_x..line_end_x {
+                    let off: u64 = (uy.to_u64() * lw.to_u64() + x.to_u64()) * 4u64
+                    pixels[off] = tf.r; pixels[off + 1u64] = tf.g; pixels[off + 2u64] = tf.b; pixels[off + 3u64] = tf.a
+                }
+            }
+        }
+        if tf.strikethrough && llen > 0u64 {
+            let sy0: u32 = base_y + char_h / 2u32
+            for t in 0u32..dec_thick {
+                let sy: u32 = sy0 + t
+                if sy >= lh { break }
+                for x in base_x..line_end_x {
+                    let off: u64 = (sy.to_u64() * lw.to_u64() + x.to_u64()) * 4u64
+                    pixels[off] = tf.r; pixels[off + 1u64] = tf.g; pixels[off + 2u64] = tf.b; pixels[off + 3u64] = tf.a
+                }
+            }
+        }
+    }
+
+    let prefix: str = if tf.shape_clip is .Some(_) { "Shape Text: " } else { "Text: " }
+    let trimmed: str = tf.content.trim()
+    let label: str = if trimmed == "" { "Text Frame" } else { "${prefix}${trimmed}" }
+    Layer {
+        name: label,
+        visible: true,
+        opacity: 255u8,
+        width: lw,
+        height: lh,
+        offset_x: ox,
+        offset_y: oy,
+        pixels,
+        text_frame: .Some(TextFrame.clone_frame(tf)),
+    }
+}
+
+priv fn max_u32(a: u32, b: u32) -> u32 { if a > b { a } else { b } }

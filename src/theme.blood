@@ -1,0 +1,568 @@
+/// Vampix Milestone 4 visual design system, themes, WCAG contrast checks,
+/// contextual tool hints, and Affinity-style color-coded vector tool icons.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum StudioTheme {
+    VampixRed,
+    StudioBlue,
+    VampixLight,
+}
+
+@derive(Eq, Show, Copy)
+pub enum HandleSize {
+    Small,
+    Medium,
+    Large,
+}
+
+@derive(Eq, Show, Copy)
+pub enum StudioPreset {
+    Default,
+    Compact,
+    LayersFocus,
+}
+
+pub fn studio_theme_name(t: StudioTheme) -> str {
+    match t {
+        .VampixRed => "Vampix Red",
+        .StudioBlue => "Studio Blue",
+        .VampixLight => "Vampix Light",
+    }
+}
+
+pub fn handle_size_name(s: HandleSize) -> str {
+    match s {
+        .Small => "Small",
+        .Medium => "Medium",
+        .Large => "Large",
+    }
+}
+
+pub fn handle_radius_pt(s: HandleSize) -> f32 {
+    match s {
+        .Small => 3.5f32,
+        .Medium => 4.8f32,
+        .Large => 6.4f32,
+    }
+}
+
+pub fn studio_preset_name(p: StudioPreset) -> str {
+    match p {
+        .Default => "Default",
+        .Compact => "Compact",
+        .LayersFocus => "Layers",
+    }
+}
+
+pub struct StudioPalette {
+    chrome_bg: ui.Color,
+    chrome_grad_a: ui.Color,
+    chrome_grad_b: ui.Color,
+    panel_bg: ui.Color,
+    card_bg: ui.Color,
+    card_active_bg: ui.Color,
+    well_bg: ui.Color,
+    border: ui.Color,
+    hairline: ui.Color,
+    text: ui.Color,
+    muted: ui.Color,
+    accent: ui.Color,
+    accent_text: ui.Color,
+    splitter: ui.Color,
+    tooltip_bg: ui.Color,
+    tooltip_text: ui.Color,
+}
+
+priv fn scale_chan(c: u8, gamma: u8) -> u8 {
+    let g: i64 = if gamma < 80u8 { 80i64 } else if gamma > 120u8 { 120i64 } else { gamma.to_i64() }
+    let v: i64 = (c.to_i64() * g + 50i64) / 100i64
+    if v < 0i64 { 0u8 } else if v > 255i64 { 255u8 } else { v.to_u8() }
+}
+
+priv fn rgb_gamma(r: u8, g: u8, b: u8, gamma: u8) -> ui.Color {
+    ui.Color.srgb(scale_chan(r, gamma), scale_chan(g, gamma), scale_chan(b, gamma), 1.0)
+}
+
+pub fn studio_palette_for(theme: StudioTheme, backdrop_gray: u8, ui_gamma: u8) -> StudioPalette {
+    let well = ui.Color.srgb(backdrop_gray, backdrop_gray, backdrop_gray, 1.0)
+    match theme {
+        .VampixRed => StudioPalette {
+            chrome_bg: rgb_gamma(22u8, 23u8, 27u8, ui_gamma),
+            chrome_grad_a: rgb_gamma(46u8, 24u8, 31u8, ui_gamma),
+            chrome_grad_b: rgb_gamma(26u8, 27u8, 32u8, ui_gamma),
+            panel_bg: rgb_gamma(30u8, 31u8, 37u8, ui_gamma),
+            card_bg: rgb_gamma(39u8, 41u8, 48u8, ui_gamma),
+            card_active_bg: rgb_gamma(56u8, 32u8, 39u8, ui_gamma),
+            well_bg: well,
+            border: ui.Color.from_rgb(0x121317u32, 1.0),
+            hairline: ui.Color.srgb(255u8, 255u8, 255u8, 0.08),
+            text: ui.Color.from_rgb(0xf2f3f7u32, 1.0),
+            muted: ui.Color.from_rgb(0x9da1b0u32, 1.0),
+            accent: ui.Color.from_rgb(0xc81e35u32, 1.0),
+            accent_text: ui.Color.from_rgb(0xffffffu32, 1.0),
+            splitter: ui.Color.srgb(255u8, 255u8, 255u8, 0.06),
+            tooltip_bg: ui.Color.from_rgb(0x141519u32, 0.96),
+            tooltip_text: ui.Color.from_rgb(0xf5f6fau32, 1.0),
+        },
+        .StudioBlue => StudioPalette {
+            chrome_bg: rgb_gamma(22u8, 23u8, 27u8, ui_gamma),
+            chrome_grad_a: rgb_gamma(24u8, 36u8, 52u8, ui_gamma),
+            chrome_grad_b: rgb_gamma(26u8, 27u8, 32u8, ui_gamma),
+            panel_bg: rgb_gamma(30u8, 31u8, 37u8, ui_gamma),
+            card_bg: rgb_gamma(39u8, 41u8, 48u8, ui_gamma),
+            card_active_bg: rgb_gamma(29u8, 45u8, 64u8, ui_gamma),
+            well_bg: well,
+            border: ui.Color.from_rgb(0x121317u32, 1.0),
+            hairline: ui.Color.srgb(255u8, 255u8, 255u8, 0.08),
+            text: ui.Color.from_rgb(0xf2f3f7u32, 1.0),
+            muted: ui.Color.from_rgb(0x9da1b0u32, 1.0),
+            accent: ui.Color.from_rgb(0x2074c4u32, 1.0),
+            accent_text: ui.Color.from_rgb(0xffffffu32, 1.0),
+            splitter: ui.Color.srgb(255u8, 255u8, 255u8, 0.06),
+            tooltip_bg: ui.Color.from_rgb(0x141519u32, 0.96),
+            tooltip_text: ui.Color.from_rgb(0xf5f6fau32, 1.0),
+        },
+        .VampixLight => StudioPalette {
+            chrome_bg: rgb_gamma(234u8, 237u8, 242u8, ui_gamma),
+            chrome_grad_a: rgb_gamma(249u8, 234u8, 238u8, ui_gamma),
+            chrome_grad_b: rgb_gamma(243u8, 245u8, 248u8, ui_gamma),
+            panel_bg: rgb_gamma(245u8, 246u8, 249u8, ui_gamma),
+            card_bg: ui.Color.from_rgb(0xffffffu32, 1.0),
+            card_active_bg: ui.Color.from_rgb(0xfcecefu32, 1.0),
+            well_bg: well,
+            border: ui.Color.from_rgb(0xd0d5ddu32, 1.0),
+            hairline: ui.Color.srgb(0u8, 0u8, 0u8, 0.06),
+            text: ui.Color.from_rgb(0x18191eu32, 1.0),
+            muted: ui.Color.from_rgb(0x4b4e59u32, 1.0),
+            accent: ui.Color.from_rgb(0xc81e35u32, 1.0),
+            accent_text: ui.Color.from_rgb(0xffffffu32, 1.0),
+            splitter: ui.Color.srgb(0u8, 0u8, 0u8, 0.08),
+            tooltip_bg: ui.Color.from_rgb(0x1b1c22u32, 0.96),
+            tooltip_text: ui.Color.from_rgb(0xffffffu32, 1.0),
+        },
+    }
+}
+
+priv fn srgb_to_linear_f32(u: u8) -> f32 {
+    let s: f32 = u.to_u32().to_f32() / 255.0f32
+    if s <= 0.04045f32 {
+        s / 12.92f32
+    } else {
+        std.f32.pow((s + 0.055f32) / 1.055f32, 2.4f32)
+    }
+}
+
+priv fn color_rgb(r: u8, g: u8, b: u8) -> color.Rgb {
+    color.Rgb { r: srgb_to_linear_f32(r), g: srgb_to_linear_f32(g), b: srgb_to_linear_f32(b) }
+}
+
+priv fn min_f64(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+/// Computes the minimum WCAG 2.1 contrast ratio across primary UI surfaces for `theme`
+/// using `pkg/color.contrast_ratio`. All shipped themes must meet AA (>= 4.5:1).
+pub fn theme_wcag_min_contrast(theme: StudioTheme) -> f64 {
+    match theme {
+        .VampixRed => {
+            let txt = color_rgb(0xf2u8, 0xf3u8, 0xf7u8)
+            let wht = color_rgb(255u8, 255u8, 255u8)
+            let r1: f64 = color.contrast_ratio(txt, color_rgb(22u8, 23u8, 27u8))
+            let r2: f64 = color.contrast_ratio(txt, color_rgb(30u8, 31u8, 37u8))
+            let r3: f64 = color.contrast_ratio(txt, color_rgb(39u8, 41u8, 48u8))
+            let r4: f64 = color.contrast_ratio(txt, color_rgb(56u8, 32u8, 39u8))
+            let r5: f64 = color.contrast_ratio(wht, color_rgb(0xc8u8, 0x1eu8, 0x35u8))
+            min_f64(r1, min_f64(r2, min_f64(r3, min_f64(r4, r5))))
+        },
+        .StudioBlue => {
+            let txt = color_rgb(0xf2u8, 0xf3u8, 0xf7u8)
+            let wht = color_rgb(255u8, 255u8, 255u8)
+            let r1: f64 = color.contrast_ratio(txt, color_rgb(22u8, 23u8, 27u8))
+            let r2: f64 = color.contrast_ratio(txt, color_rgb(30u8, 31u8, 37u8))
+            let r3: f64 = color.contrast_ratio(txt, color_rgb(39u8, 41u8, 48u8))
+            let r4: f64 = color.contrast_ratio(txt, color_rgb(29u8, 45u8, 64u8))
+            let r5: f64 = color.contrast_ratio(wht, color_rgb(0x20u8, 0x74u8, 0xc4u8))
+            min_f64(r1, min_f64(r2, min_f64(r3, min_f64(r4, r5))))
+        },
+        .VampixLight => {
+            let txt = color_rgb(0x18u8, 0x19u8, 0x1eu8)
+            let wht = color_rgb(255u8, 255u8, 255u8)
+            let r1: f64 = color.contrast_ratio(txt, color_rgb(234u8, 237u8, 242u8))
+            let r2: f64 = color.contrast_ratio(txt, color_rgb(245u8, 246u8, 249u8))
+            let r3: f64 = color.contrast_ratio(txt, color_rgb(255u8, 255u8, 255u8))
+            let r4: f64 = color.contrast_ratio(txt, color_rgb(0xfcu8, 0xecu8, 0xefu8))
+            let r5: f64 = color.contrast_ratio(wht, color_rgb(0xc8u8, 0x1eu8, 0x35u8))
+            min_f64(r1, min_f64(r2, min_f64(r3, min_f64(r4, r5))))
+        },
+    }
+}
+
+pub fn tool_tooltip_label(t: Tool) -> str {
+    match t {
+        .Move => "Move / Transform (V)",
+        .Hand => "Hand / Pan (H, or hold Space)",
+        .Zoom => "Zoom (Z)",
+        .Brush => "Paint Brush (B)",
+        .Eraser => "Eraser (X)",
+        .Crop => "Crop (C)",
+        .Marquee => "Marquee Selection (M)",
+        .Lasso => "Lasso Selection (L)",
+        .SelectionBrush => "Selection Brush",
+        .FloodSelect => "Magic Wand (W)",
+        .ColorPicker => "Color Picker (I)",
+        .FloodFill => "Paint Bucket (G)",
+        .Gradient => "Gradient Tool (Shift+G)",
+        .Text => "Text Tool (T)",
+        .Shape => "Shape Tool (U)",
+    }
+}
+
+pub fn tool_hint_text(t: Tool) -> str {
+    match t {
+        .Move => "Drag handles to resize  |  Shift: Freeform  |  Ctrl: Anchor center  |  Top dot: Rotate  |  Ctrl+J: Power Duplicate",
+        .Hand => "Drag canvas to pan viewport  |  0: Reset zoom and pan",
+        .Zoom => "Click to zoom in  |  Drag right/left for scrubby zoom  |  Shift/Ctrl+Click: Zoom out",
+        .Brush => "Drag to paint  |  Hold Space: Temporary Hand pan  |  Ctrl+Z: Undo",
+        .Eraser => "Drag to erase to transparency  |  Hold Space: Temporary Hand pan",
+        .Crop => "Drag crop frame  |  Enter: Apply crop  |  Escape: Cancel",
+        .Marquee => "Drag to select region  |  Click <4px: Clear  |  Switch to Move (V) to transform selection",
+        .Lasso => "Freehand/Magnetic: Drag to enclose  |  Polygonal: Click points, Enter to close",
+        .SelectionBrush => "Paint to add to selection mask  |  Toggle Soft/Snap in context bar",
+        .FloodSelect => "Click a region to select by color tolerance  |  Adjust Tol% and Contiguous above",
+        .ColorPicker => "Click canvas to sample color into foreground brush  |  Adjust average radius above",
+        .FloodFill => "Click to fill matching pixels with foreground color  |  Respects active selection  |  Adjust Tol% above",
+        .Gradient => "Drag across canvas to fill layer or selection with FG->BG gradient  |  Linear / Radial / Reflected",
+        .Text => "Click canvas to set text position  |  Type text in toolbar above and press Stamp (or Enter)",
+        .Shape => "Drag to draw Square, Circle, or Triangle  |  Shift: Constrain 1:1  |  Select Fill or Outline above",
+    }
+}
+
+/// Category color-coded flat vector tool icons inspired by Affinity Photo 2.
+pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
+    let s: f32 = sz / 20.0f32
+    let ink: ui.Color = if active {
+        ui.Color.from_rgb(0xffffffu32, 1.0)
+    } else {
+        match t {
+            .Move | .Crop => ui.Color.from_rgb(0x4fc3f7u32, 1.0),
+            .Hand | .Zoom => ui.Color.from_rgb(0xa3b4c8u32, 1.0),
+            .Brush => ui.Color.from_rgb(0xf45d75u32, 1.0),
+            .Eraser => ui.Color.from_rgb(0xf48fb1u32, 1.0),
+            .Marquee | .Lasso | .SelectionBrush | .FloodSelect => ui.Color.from_rgb(0x64b5f6u32, 1.0),
+            .ColorPicker => ui.Color.from_rgb(0xffb74du32, 1.0),
+            .FloodFill => ui.Color.from_rgb(0x81c784u32, 1.0),
+            .Gradient => ui.Color.from_rgb(0xce93d8u32, 1.0),
+            .Text => ui.Color.from_rgb(0xb388ffu32, 1.0),
+            .Shape => ui.Color.from_rgb(0x4dd0e1u32, 1.0),
+        }
+    }
+    let st = ui.canvas.StrokeStyle { width: 1.7f32 * s, ink, caps: ui.CAP_ROUND }
+    let thin = ui.canvas.StrokeStyle { width: 1.3f32 * s, ink, caps: ui.CAP_ROUND }
+    match t {
+        .Move => {
+            // Classic crisp pointer arrow
+            let p0 = ui.canvas.Pt.new(5.5f32 * s, 3.0f32 * s)
+            let p1 = ui.canvas.Pt.new(5.5f32 * s, 16.5f32 * s)
+            let p2 = ui.canvas.Pt.new(9.2f32 * s, 12.8f32 * s)
+            let p3 = ui.canvas.Pt.new(15.0f32 * s, 12.8f32 * s)
+            c.tri_solid(p0, p1, p2, ink, 0u32)
+            c.tri_solid(p0, p2, p3, ink, 0u32)
+        },
+        .Hand => {
+            // 4-way pan cross arrows
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 3.5f32 * s), ui.canvas.Pt.new(10.0f32 * s, 16.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(3.5f32 * s, 10.0f32 * s), ui.canvas.Pt.new(16.5f32 * s, 10.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 6.0f32 * s), ui.canvas.Pt.new(10.0f32 * s, 3.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 6.0f32 * s), ui.canvas.Pt.new(10.0f32 * s, 3.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 14.0f32 * s), ui.canvas.Pt.new(10.0f32 * s, 16.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 14.0f32 * s), ui.canvas.Pt.new(10.0f32 * s, 16.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(6.0f32 * s, 7.5f32 * s), ui.canvas.Pt.new(3.5f32 * s, 10.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(6.0f32 * s, 12.5f32 * s), ui.canvas.Pt.new(3.5f32 * s, 10.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(14.0f32 * s, 7.5f32 * s), ui.canvas.Pt.new(16.5f32 * s, 10.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(14.0f32 * s, 12.5f32 * s), ui.canvas.Pt.new(16.5f32 * s, 10.0f32 * s), thin)
+        },
+        .Zoom => {
+            c.arc(ui.canvas.Pt.new(8.8f32 * s, 8.8f32 * s), 5.0f32 * s, 0.0f32, 6.2831853f32, st)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 12.5f32 * s), ui.canvas.Pt.new(16.8f32 * s, 16.8f32 * s), ui.canvas.StrokeStyle { width: 2.3f32 * s, ink, caps: ui.CAP_ROUND })
+        },
+        .Brush => {
+            // Angled paintbrush handle + bristle tip
+            c.line(ui.canvas.Pt.new(16.5f32 * s, 3.5f32 * s), ui.canvas.Pt.new(8.5f32 * s, 11.5f32 * s), ui.canvas.StrokeStyle { width: 2.6f32 * s, ink, caps: ui.CAP_ROUND })
+            let tip0 = ui.canvas.Pt.new(8.5f32 * s, 11.5f32 * s)
+            let tip1 = ui.canvas.Pt.new(3.2f32 * s, 16.8f32 * s)
+            let tip2 = ui.canvas.Pt.new(5.5f32 * s, 11.0f32 * s)
+            let tip3 = ui.canvas.Pt.new(9.2f32 * s, 14.8f32 * s)
+            c.tri_solid(tip0, tip2, tip1, ink, 0u32)
+            c.tri_solid(tip0, tip1, tip3, ink, 0u32)
+        },
+        .Eraser => {
+            // Tilted two-tone eraser block
+            let p0 = ui.canvas.Pt.new(9.5f32 * s, 4.5f32 * s)
+            let p1 = ui.canvas.Pt.new(16.0f32 * s, 10.5f32 * s)
+            let p2 = ui.canvas.Pt.new(10.5f32 * s, 16.0f32 * s)
+            let p3 = ui.canvas.Pt.new(4.0f32 * s, 10.0f32 * s)
+            c.line(p0, p1, st)
+            c.line(p1, p2, st)
+            c.line(p2, p3, st)
+            c.line(p3, p0, st)
+            c.line(ui.canvas.Pt.new(6.8f32 * s, 7.2f32 * s), ui.canvas.Pt.new(13.2f32 * s, 13.2f32 * s), thin)
+            c.line(ui.canvas.Pt.new(4.0f32 * s, 16.5f32 * s), ui.canvas.Pt.new(16.0f32 * s, 16.5f32 * s), thin)
+        },
+        .Crop => {
+            // Interlocking crop brackets
+            c.line(ui.canvas.Pt.new(6.0f32 * s, 3.0f32 * s), ui.canvas.Pt.new(6.0f32 * s, 14.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(6.0f32 * s, 14.0f32 * s), ui.canvas.Pt.new(17.0f32 * s, 14.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(3.0f32 * s, 6.0f32 * s), ui.canvas.Pt.new(14.0f32 * s, 6.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(14.0f32 * s, 6.0f32 * s), ui.canvas.Pt.new(14.0f32 * s, 17.0f32 * s), st)
+        },
+        .Marquee => {
+            let dash = ui.canvas.StrokeStyle { width: 1.6f32 * s, ink, dash_period: 4.5f32 * s, dash_duty: 0.55f32, caps: ui.CAP_DASH }
+            let tl = ui.canvas.Pt.new(4.0f32 * s, 4.5f32 * s)
+            let tr = ui.canvas.Pt.new(16.0f32 * s, 4.5f32 * s)
+            let br = ui.canvas.Pt.new(16.0f32 * s, 15.5f32 * s)
+            let bl = ui.canvas.Pt.new(4.0f32 * s, 15.5f32 * s)
+            c.line(tl, tr, dash); c.line(tr, br, dash); c.line(br, bl, dash); c.line(bl, tl, dash)
+        },
+        .Lasso => {
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 8.8f32 * s), 5.6f32 * s, 0.0f32, 6.2831853f32, st)
+            c.arc(ui.canvas.Pt.new(7.5f32 * s, 14.5f32 * s), 1.6f32 * s, 0.0f32, 6.2831853f32, thin)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 16.0f32 * s), ui.canvas.Pt.new(11.5f32 * s, 17.2f32 * s), thin)
+        },
+        .SelectionBrush => {
+            let dash = ui.canvas.StrokeStyle { width: 1.6f32 * s, ink, dash_period: 4.2f32 * s, dash_duty: 0.55f32, caps: ui.CAP_DASH }
+            c.arc(ui.canvas.Pt.new(9.5f32 * s, 10.5f32 * s), 5.8f32 * s, 0.0f32, 6.2831853f32, dash)
+            c.line(ui.canvas.Pt.new(13.5f32 * s, 6.5f32 * s), ui.canvas.Pt.new(17.0f32 * s, 3.0f32 * s), st)
+        },
+        .FloodSelect => {
+            // Magic wand + spark rays
+            c.line(ui.canvas.Pt.new(4.0f32 * s, 16.0f32 * s), ui.canvas.Pt.new(12.2f32 * s, 7.8f32 * s), ui.canvas.StrokeStyle { width: 2.2f32 * s, ink, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(13.5f32 * s, 3.0f32 * s), ui.canvas.Pt.new(13.5f32 * s, 6.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(15.0f32 * s, 6.8f32 * s), ui.canvas.Pt.new(17.5f32 * s, 6.8f32 * s), thin)
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 4.2f32 * s), ui.canvas.Pt.new(11.8f32 * s, 6.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(14.5f32 * s, 9.2f32 * s), ui.canvas.Pt.new(16.2f32 * s, 10.8f32 * s), thin)
+        },
+        .ColorPicker => {
+            // Pipette dropper
+            c.line(ui.canvas.Pt.new(4.2f32 * s, 15.8f32 * s), ui.canvas.Pt.new(11.8f32 * s, 8.2f32 * s), st)
+            c.line(ui.canvas.Pt.new(9.5f32 * s, 6.0f32 * s), ui.canvas.Pt.new(14.0f32 * s, 10.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(11.8f32 * s, 8.2f32 * s), ui.canvas.Pt.new(15.8f32 * s, 4.2f32 * s), ui.canvas.StrokeStyle { width: 3.4f32 * s, ink, caps: ui.CAP_ROUND })
+        },
+        .FloodFill => {
+            // Tilted paint bucket pouring a drop
+            let b0 = ui.canvas.Pt.new(4.2f32 * s, 9.5f32 * s)
+            let b1 = ui.canvas.Pt.new(10.0f32 * s, 3.8f32 * s)
+            let b2 = ui.canvas.Pt.new(15.5f32 * s, 9.2f32 * s)
+            let b3 = ui.canvas.Pt.new(9.8f32 * s, 15.0f32 * s)
+            c.line(b0, b1, st); c.line(b1, b2, st); c.line(b2, b3, st); c.line(b3, b0, st)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 6.0f32 * s), ui.canvas.Pt.new(7.5f32 * s, 3.0f32 * s), thin)
+            c.arc(ui.canvas.Pt.new(15.5f32 * s, 14.2f32 * s), 1.8f32 * s, 0.0f32, 6.2831853f32, st)
+        },
+        .Gradient => {
+            // Square with diagonal gradient ramp line and endpoint nodes
+            let g0 = ui.canvas.Pt.new(3.5f32 * s, 3.5f32 * s)
+            let g1 = ui.canvas.Pt.new(16.5f32 * s, 3.5f32 * s)
+            let g2 = ui.canvas.Pt.new(16.5f32 * s, 16.5f32 * s)
+            let g3 = ui.canvas.Pt.new(3.5f32 * s, 16.5f32 * s)
+            c.line(g0, g1, thin); c.line(g1, g2, thin); c.line(g2, g3, thin); c.line(g3, g0, thin)
+            c.line(ui.canvas.Pt.new(6.2f32 * s, 13.8f32 * s), ui.canvas.Pt.new(13.8f32 * s, 6.2f32 * s), st)
+            c.arc(ui.canvas.Pt.new(6.2f32 * s, 13.8f32 * s), 1.6f32 * s, 0.0f32, 6.2831853f32, st)
+            c.arc(ui.canvas.Pt.new(13.8f32 * s, 6.2f32 * s), 1.6f32 * s, 0.0f32, 6.2831853f32, st)
+        },
+        .Text => {
+            // Crisp serif-style T icon
+            c.line(ui.canvas.Pt.new(4.2f32 * s, 4.5f32 * s), ui.canvas.Pt.new(15.8f32 * s, 4.5f32 * s), ui.canvas.StrokeStyle { width: 2.2f32 * s, ink, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 4.5f32 * s), ui.canvas.Pt.new(10.0f32 * s, 16.2f32 * s), ui.canvas.StrokeStyle { width: 2.2f32 * s, ink, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(7.2f32 * s, 16.2f32 * s), ui.canvas.Pt.new(12.8f32 * s, 16.2f32 * s), thin)
+        },
+        .Shape => {
+            // Geometric square + overlapping circle
+            let tl = ui.canvas.Pt.new(3.5f32 * s, 3.5f32 * s)
+            let tr = ui.canvas.Pt.new(12.0f32 * s, 3.5f32 * s)
+            let br = ui.canvas.Pt.new(12.0f32 * s, 12.0f32 * s)
+            let bl = ui.canvas.Pt.new(3.5f32 * s, 12.0f32 * s)
+            c.line(tl, tr, st); c.line(tr, br, st); c.line(br, bl, st); c.line(bl, tl, st)
+            c.arc(ui.canvas.Pt.new(12.5f32 * s, 12.5f32 * s), 4.5f32 * s, 0.0f32, 6.2831853f32, st)
+        },
+    }
+}
+
+pub fn draw_arrow_icon(mut c: ui.canvas.Ctx, up: bool, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.7f32, ink, caps: ui.CAP_ROUND }
+    if up {
+        c.line(ui.canvas.Pt.new(7.0f32, 3.0f32), ui.canvas.Pt.new(7.0f32, 11.0f32), st)
+        c.line(ui.canvas.Pt.new(3.5f32, 6.5f32), ui.canvas.Pt.new(7.0f32, 3.0f32), st)
+        c.line(ui.canvas.Pt.new(10.5f32, 6.5f32), ui.canvas.Pt.new(7.0f32, 3.0f32), st)
+    } else {
+        c.line(ui.canvas.Pt.new(7.0f32, 3.0f32), ui.canvas.Pt.new(7.0f32, 11.0f32), st)
+        c.line(ui.canvas.Pt.new(3.5f32, 7.5f32), ui.canvas.Pt.new(7.0f32, 11.0f32), st)
+        c.line(ui.canvas.Pt.new(10.5f32, 7.5f32), ui.canvas.Pt.new(7.0f32, 11.0f32), st)
+    }
+}
+
+pub fn draw_check_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.9f32, ink, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(3.0f32, 7.5f32), ui.canvas.Pt.new(6.0f32, 10.5f32), st)
+    c.line(ui.canvas.Pt.new(6.0f32, 10.5f32), ui.canvas.Pt.new(11.5f32, 4.0f32), st)
+}
+
+/// Draws 3 small vertically aligned dots for an understated dock resize grip.
+pub fn draw_grip_dots(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 2.6f32, ink, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(4.0f32, 6.0f32), ui.canvas.Pt.new(4.0f32, 6.1f32), st)
+    c.line(ui.canvas.Pt.new(4.0f32, 12.0f32), ui.canvas.Pt.new(4.0f32, 12.1f32), st)
+    c.line(ui.canvas.Pt.new(4.0f32, 18.0f32), ui.canvas.Pt.new(4.0f32, 18.1f32), st)
+}
+
+pub fn default_tool_order() -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    out.push(.Move)
+    out.push(.Brush)
+    out.push(.Eraser)
+    out.push(.Crop)
+    out.push(.Hand)
+    out.push(.Zoom)
+    out.push(.Marquee)
+    out.push(.Lasso)
+    out.push(.SelectionBrush)
+    out.push(.FloodSelect)
+    out.push(.ColorPicker)
+    out.push(.FloodFill)
+    out.push(.Gradient)
+    out.push(.Text)
+    out.push(.Shape)
+    out
+}
+
+pub fn tool_to_byte(t: Tool) -> u8 {
+    match t {
+        .Move => 1u8, .Hand => 2u8, .Zoom => 3u8, .Brush => 4u8,
+        .Eraser => 5u8, .Crop => 6u8, .Marquee => 7u8, .Lasso => 8u8,
+        .SelectionBrush => 9u8, .FloodSelect => 10u8, .ColorPicker => 11u8,
+        .Text => 12u8, .Shape => 13u8, .FloodFill => 14u8, .Gradient => 15u8,
+    }
+}
+
+pub fn byte_to_tool(b: u8) -> Option<Tool> {
+    match b {
+        1u8 => .Some(.Move), 2u8 => .Some(.Hand), 3u8 => .Some(.Zoom), 4u8 => .Some(.Brush),
+        5u8 => .Some(.Eraser), 6u8 => .Some(.Crop), 7u8 => .Some(.Marquee), 8u8 => .Some(.Lasso),
+        9u8 => .Some(.SelectionBrush), 10u8 => .Some(.FloodSelect), 11u8 => .Some(.ColorPicker),
+        12u8 => .Some(.Text), 13u8 => .Some(.Shape), 14u8 => .Some(.FloodFill), 15u8 => .Some(.Gradient), _ => .None,
+    }
+}
+
+pub fn encode_tool_order(order: [Tool]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(order.len() + 4u64)
+    out.push('V'); out.push('T'); out.push('O'); out.push(1u8)
+    for i in 0u64..order.len() {
+        out.push(tool_to_byte(order[i]))
+    }
+    out
+}
+
+pub fn decode_tool_order(bytes: [u8]) -> Vec<Tool> {
+    let def: Vec<Tool> = default_tool_order()
+    if bytes.len() < 5u64 || bytes[0] != 'V' || bytes[1] != 'T' || bytes[2] != 'O' || bytes[3] != 1u8 {
+        return def
+    }
+    let out: Vec<Tool> = []
+    let seen: [bool; 16] = [false; 16]
+    for i in 4u64..bytes.len() {
+        let b: u8 = bytes[i]
+        if b > 0u8 && b < 16u8 && !seen[b.to_u64()] {
+            if byte_to_tool(b) is .Some(t) {
+                seen[b.to_u64()] = true
+                out.push(t)
+            }
+        }
+    }
+    // Append any newly added tools that weren't in an older prefs file.
+    for i in 0u64..def.len() {
+        let b: u8 = tool_to_byte(def[i])
+        if !seen[b.to_u64()] {
+            out.push(def[i])
+        }
+    }
+    out
+}
+
+priv fn icon_pt(sz: f32, x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * sz, y * sz)
+}
+
+priv fn icon_box(mut cv: ui.canvas.Ctx, sz: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    cv.line(icon_pt(sz, x0, y0), icon_pt(sz, x1, y0), st)
+    cv.line(icon_pt(sz, x1, y0), icon_pt(sz, x1, y1), st)
+    cv.line(icon_pt(sz, x1, y1), icon_pt(sz, x0, y1), st)
+    cv.line(icon_pt(sz, x0, y1), icon_pt(sz, x0, y0), st)
+}
+
+/// Draws a crisp vector icon for the Move tool contextual bar actions:
+/// 0=Power Duplicate, 1=Align Left, 2=Align Center H, 3=Align Right,
+/// 4=Align Top, 5=Align Middle V, 6=Align Bottom,
+/// 7=Skew X-, 8=Skew X+, 9=Skew Y-, 10=Skew Y+.
+pub fn draw_move_action_icon(kind: u8, mut c: ui.canvas.Ctx, sz: f32, ink: ui.Color) {
+    let s = ui.canvas.StrokeStyle { width: 1.5f32, ink }
+    let thin = ui.canvas.StrokeStyle { width: 1.2f32, ink }
+    match kind {
+        0u8 => {
+            icon_box(mut c, sz, 0.14f32, 0.14f32, 0.58f32, 0.58f32, thin)
+            icon_box(mut c, sz, 0.38f32, 0.38f32, 0.86f32, 0.86f32, s)
+            c.line(icon_pt(sz, 0.62f32, 0.50f32), icon_pt(sz, 0.62f32, 0.74f32), thin)
+            c.line(icon_pt(sz, 0.50f32, 0.62f32), icon_pt(sz, 0.74f32, 0.62f32), thin)
+        },
+        1u8 => {
+            c.line(icon_pt(sz, 0.18f32, 0.14f32), icon_pt(sz, 0.18f32, 0.86f32), s)
+            icon_box(mut c, sz, 0.28f32, 0.24f32, 0.84f32, 0.44f32, thin)
+            icon_box(mut c, sz, 0.28f32, 0.56f32, 0.64f32, 0.76f32, thin)
+        },
+        2u8 => {
+            c.line(icon_pt(sz, 0.50f32, 0.12f32), icon_pt(sz, 0.50f32, 0.88f32), s)
+            icon_box(mut c, sz, 0.18f32, 0.24f32, 0.82f32, 0.44f32, thin)
+            icon_box(mut c, sz, 0.28f32, 0.56f32, 0.72f32, 0.76f32, thin)
+        },
+        3u8 => {
+            c.line(icon_pt(sz, 0.82f32, 0.14f32), icon_pt(sz, 0.82f32, 0.86f32), s)
+            icon_box(mut c, sz, 0.16f32, 0.24f32, 0.72f32, 0.44f32, thin)
+            icon_box(mut c, sz, 0.36f32, 0.56f32, 0.72f32, 0.76f32, thin)
+        },
+        4u8 => {
+            c.line(icon_pt(sz, 0.14f32, 0.18f32), icon_pt(sz, 0.86f32, 0.18f32), s)
+            icon_box(mut c, sz, 0.24f32, 0.28f32, 0.44f32, 0.84f32, thin)
+            icon_box(mut c, sz, 0.56f32, 0.28f32, 0.76f32, 0.64f32, thin)
+        },
+        5u8 => {
+            c.line(icon_pt(sz, 0.12f32, 0.50f32), icon_pt(sz, 0.88f32, 0.50f32), s)
+            icon_box(mut c, sz, 0.24f32, 0.18f32, 0.44f32, 0.82f32, thin)
+            icon_box(mut c, sz, 0.56f32, 0.28f32, 0.76f32, 0.72f32, thin)
+        },
+        6u8 => {
+            c.line(icon_pt(sz, 0.14f32, 0.82f32), icon_pt(sz, 0.86f32, 0.82f32), s)
+            icon_box(mut c, sz, 0.24f32, 0.16f32, 0.44f32, 0.72f32, thin)
+            icon_box(mut c, sz, 0.56f32, 0.36f32, 0.76f32, 0.72f32, thin)
+        },
+        7u8 => {
+            c.line(icon_pt(sz, 0.16f32, 0.26f32), icon_pt(sz, 0.66f32, 0.26f32), s)
+            c.line(icon_pt(sz, 0.66f32, 0.26f32), icon_pt(sz, 0.84f32, 0.76f32), s)
+            c.line(icon_pt(sz, 0.84f32, 0.76f32), icon_pt(sz, 0.34f32, 0.76f32), s)
+            c.line(icon_pt(sz, 0.34f32, 0.76f32), icon_pt(sz, 0.16f32, 0.26f32), s)
+        },
+        8u8 => {
+            c.line(icon_pt(sz, 0.34f32, 0.26f32), icon_pt(sz, 0.84f32, 0.26f32), s)
+            c.line(icon_pt(sz, 0.84f32, 0.26f32), icon_pt(sz, 0.66f32, 0.76f32), s)
+            c.line(icon_pt(sz, 0.66f32, 0.76f32), icon_pt(sz, 0.16f32, 0.76f32), s)
+            c.line(icon_pt(sz, 0.16f32, 0.76f32), icon_pt(sz, 0.34f32, 0.26f32), s)
+        },
+        9u8 => {
+            c.line(icon_pt(sz, 0.24f32, 0.36f32), icon_pt(sz, 0.76f32, 0.16f32), s)
+            c.line(icon_pt(sz, 0.76f32, 0.16f32), icon_pt(sz, 0.76f32, 0.66f32), s)
+            c.line(icon_pt(sz, 0.76f32, 0.66f32), icon_pt(sz, 0.24f32, 0.84f32), s)
+            c.line(icon_pt(sz, 0.24f32, 0.84f32), icon_pt(sz, 0.24f32, 0.36f32), s)
+        },
+        _ => {
+            c.line(icon_pt(sz, 0.24f32, 0.16f32), icon_pt(sz, 0.76f32, 0.34f32), s)
+            c.line(icon_pt(sz, 0.76f32, 0.34f32), icon_pt(sz, 0.76f32, 0.84f32), s)
+            c.line(icon_pt(sz, 0.76f32, 0.84f32), icon_pt(sz, 0.24f32, 0.66f32), s)
+            c.line(icon_pt(sz, 0.24f32, 0.66f32), icon_pt(sz, 0.24f32, 0.16f32), s)
+        },
+    }
+}

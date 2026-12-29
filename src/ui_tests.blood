@@ -1,0 +1,654 @@
+/// Deterministic headless `ui.Scene` tests for the Vampix UI shell.
+namespace vampix
+
+priv fn make_test_shell(w: u32, h: u32) -> Shell {
+    let doc = Document.empty_rgba(w, h, 0u8, 0u8, 0u8, 0u8)
+    let need: u64 = w.to_u64() * h.to_u64() * 4u64
+    let comp = Vec.filled(need, 0u8)
+    let prev = Vec.filled(need, 0u8)
+    {
+        let cs = comp.slice_mut(0u64, need)
+        let ps = prev.slice_mut(0u64, need)
+        Document.composite_rect_into(doc, mut cs, mut ps, 0u32, 0u32, w, h)
+    }
+    let m = Model.init(doc)
+    Shell {
+        model: m,
+        image: ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }),
+        logo: ui.ImageId.none(),
+        logo_blue: ui.ImageId.none(),
+        logo_red_rgba: [],
+        logo_blue_rgba: [],
+        icon_is_blue: false,
+        use_external: false,
+        composite: move comp,
+        preview: move prev,
+        shown_rev: 0u64,
+        shown_w: w,
+        shown_h: h,
+        pending_io: .None,
+        hover_active: false,
+        hover_x: 0.0f32,
+        hover_y: 0.0f32,
+        field_w: ui.TextField { value: "${w}" },
+        field_h: ui.TextField { value: "${h}" },
+        field_dpi: ui.TextField { value: "300" },
+        renaming_layer_idx: .None,
+        rename_field: ui.TextField { value: "" },
+        last_event_ns: 0u64,
+        last_layer_click_idx: .None,
+        last_layer_click_ns: 0u64,
+        layer_drag_src: .None,
+        layer_drag_dst: .None,
+        layer_drag_start_y: 0.0f32,
+        wheel_h: 0.0f32,
+        wheel_s: 0.15f32,
+        wheel_v: 0.10f32,
+        wheel_mode: 0u8,
+        konami_step: 0u8,
+        perf_hud: false,
+        perf_cpu_tenths: 0u64,
+        perf_threads: 1u64,
+        perf_ram_kb: 0u64,
+        perf_disk_kbs: 0u64,
+        perf_gpu_mb: 0u64,
+        perf_last_draw_ns: 0u64,
+        brush_input_ns: 0u64,
+        brush_lag_pending: false,
+        brush_lag_tenths_ms: 0u64,
+        left_dock_w: 58.0f32,
+        right_dock_w: 286.0f32,
+        split_drag_start_x: 0.0f32,
+        split_drag_start_w: 0.0f32,
+        hovered_tool: .None,
+        studio_preset: .Default,
+        top_studio_tab: 0u8,
+        top_studio_open: true,
+        mid_studio_open: true,
+        bot_studio_open: true,
+        text_field: ui.TextField { value: "Vampix" },
+        tool_order: default_tool_order(),
+        tool_drag_src: .None,
+        tool_drag_dst: .None,
+        tool_drag_start_x: 0.0f32,
+        tool_drag_start_y: 0.0f32,
+        prefs_dirty: false,
+        open_menu: .None,
+        show_text_vars: false,
+        editing_num: .None,
+        num_field: ui.TextField { value: "" },
+        internal_clip_png: .None,
+        internal_clip_x: 0i32,
+        internal_clip_y: 0i32,
+    }
+}
+
+priv fn step_scene(mut w: ui.Scene<Action>, app: Shell, mut sh: ui.Window) {
+    let text = ui.OutlineText { advance: 8.5f32 }
+    let _ = w.step_with(app, mut sh, text, draw_workspace)
+}
+
+priv fn click_id(mut w: ui.Scene<Action>, mut app: Shell, mut sh: ui.Window, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let cx: f32 = r.x + r.w * 0.5f32
+    let cy: f32 = r.y + r.h * 0.5f32
+    w.input_with(mut app, .Down { x: cx, y: cy }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: cx, y: cy }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    true
+}
+
+priv fn canvas_image_id() -> ui.Id {
+    ui.key("root")
+        .child("workspace")
+        .child("main-zones")
+        .child("viewport")
+        .child("canvas-well")
+        .child("canvas-scroll")
+        .child("canvas-center")
+        .child("canvas-stage")
+        .child("canvas-frame")
+        .child("canvas-image")
+}
+
+test "headless pointer clicks update persona tool theme and layers" {
+    let app = make_test_shell(16u32, 16u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let ws = ui.key("root").child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("persona-bar-wrap").child("persona-bar").child("persona-${Persona.Export}"))
+    assert app.model.persona == Persona.Export
+
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("tool-dock-frame").child("tool-dock").child("tool-${Tool.Eraser}"))
+    assert app.model.tool == Tool.Eraser
+
+    assert click_id(mut w, mut app, mut sh, ws.child("persona-bar-wrap").child("persona-bar").child("theme"))
+    assert app.model.light_ui
+
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("studio-dock-frame").child("studio-dock").child("layer-actions").child("layer-add"))
+    assert app.model.document.layers.len() == 2u64
+}
+
+test "headless disabled controls ignore pointer activation" {
+    let app = make_test_shell(16u32, 16u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let ws = ui.key("root").child("workspace")
+    let rev0: u64 = Model.revision(app.model)
+
+    assert click_id(mut w, mut app, mut sh, ws.child("context-bar").child("undo"))
+    assert click_id(mut w, mut app, mut sh, ws.child("context-bar").child("redo"))
+    assert click_id(mut w, mut app, mut sh, ws.child("context-bar").child("crop"))
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("studio-dock-frame").child("studio-dock").child("layer-actions").child("layer-delete"))
+
+    assert app.model.document.layers.len() == 1u64
+    assert Model.revision(app.model) == rev0
+    assert app.model.status == "Ready"
+}
+
+test "headless keyboard shortcuts switch tools zoom undo redo and dismiss overlays" {
+    let app = make_test_shell(16u32, 16u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    w.input_with(mut app, .Key { key: .Char { ch: 120u32 } }, draw_workspace, on_workspace)
+    assert app.model.tool == Tool.Eraser
+
+    w.input_with(mut app, .Key { key: .Char { ch: 118u32 } }, draw_workspace, on_workspace)
+    assert app.model.tool == Tool.Move
+
+    w.input_with(mut app, .Key { key: .Char { ch: 43u32 } }, draw_workspace, on_workspace)
+    assert app.model.zoom > 1.0f32
+
+    w.input_with(mut app, .Key { key: .Char { ch: 48u32 } }, draw_workspace, on_workspace)
+    assert app.model.zoom == 1.0f32
+
+    w.input_with(mut app, .Key { key: .Char { ch: 63u32 } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.show_shortcuts
+
+    // Shortcuts other than Escape are suppressed while shortcut overlay is open.
+    w.input_with(mut app, .Key { key: .Char { ch: 98u32 } }, draw_workspace, on_workspace)
+    assert app.model.tool == Tool.Move
+
+    w.input_with(mut app, .Key { key: .Escape }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert !app.model.show_shortcuts
+
+    // Add layer then verify Ctrl+Z and Ctrl+Y.
+    let ws = ui.key("root").child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("studio-dock-frame").child("studio-dock").child("layer-actions").child("layer-add"))
+    assert app.model.document.layers.len() == 2u64
+
+    w.input_with(mut app, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { ctrl: true } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.document.layers.len() == 1u64
+
+    w.input_with(mut app, .Key { key: .Char { ch: 121u32 }, mods: ui.Mods { ctrl: true } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.document.layers.len() == 2u64
+
+    // Verify Windows primary shortcut modifier (`cmd: true`) for Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z).
+    w.input_with(mut app, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.document.layers.len() == 1u64
+
+    w.input_with(mut app, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { cmd: true, shift: true } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.document.layers.len() == 2u64
+}
+
+test "headless size dialog updates dimensions confirms and cancels via escape" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    // Press 'n' to open New Document dialog (defaults to 1200 x 800).
+    w.input_with(mut app, .Key { key: .Char { ch: 110u32 } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.dialog == DialogKind.NewDocument
+
+    // Tool shortcut is suppressed while dialog is open.
+    w.input_with(mut app, .Key { key: .Char { ch: 120u32 } }, draw_workspace, on_workspace)
+    assert app.model.tool == Tool.Brush
+
+    // Escape cancels without replacing the 20 x 20 document.
+    w.input_with(mut app, .Key { key: .Escape }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.dialog == DialogKind.None
+    assert app.model.document.width == 20u32
+
+    // Reopen via File -> New Document, adjust width +100, confirm via dialog button.
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-file"))
+    let menu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, menu.child("m-new"))
+    assert app.model.dialog == DialogKind.NewDocument
+
+    let panel = root.child("size-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, panel.child("dialog-width-row").child("dialog-width-plus"))
+    assert app.model.dialog_w == 1300u32
+    assert click_id(mut w, mut app, mut sh, panel.child("dialog-actions").child("dialog-confirm"))
+    assert app.model.dialog == DialogKind.None
+    assert app.model.document.width == 1300u32
+    assert app.model.document.height == 800u32
+}
+
+test "headless canvas drag paints on active layer and supports undo" {
+    let app = make_test_shell(20u32, 20u32)
+    update(mut app.model, .SetBrushSize(3u32))
+    update(mut app.model, .SetBrushColor(255u8, 40u8, 60u8, 255u8))
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let .Some(r) = w.rect_of(canvas_image_id()) else { assert false; return }
+    let x0: f32 = r.x + r.w * 0.25f32
+    let y0: f32 = r.y + r.h * 0.5f32
+    let x1: f32 = r.x + r.w * 0.75f32
+    let rev0: u64 = Model.revision(app.model)
+
+    w.input_with(mut app, .Down { x: x0, y: y0 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Move { x: x1, y: y0 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: x1, y: y0 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+
+    assert Model.revision(app.model) > rev0
+    let (pr, _, _, pa) = Document.sample_rgba(Model.document(app.model), 10u32, 10u32)
+    assert pr == 255u8 && pa == 255u8
+
+    w.input_with(mut app, .Key { key: .Char { ch: 122u32 }, mods: ui.Mods { ctrl: true } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    let (_, _, _, ua) = Document.sample_rgba(Model.document(app.model), 10u32, 10u32)
+    assert ua == 0u8
+}
+
+test "headless open and export actions queue io and handle cancel and unsupported host" {
+    let app = make_test_shell(8u32, 8u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-file"))
+    let menu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, menu.child("m-open"))
+    assert app.pending_io == PendingIo.Open
+
+    provide { std.sys.Host, ui.desktop.Host.Memory } {
+        let ran_open: bool = flush_pending_io(mut app)
+        assert ran_open
+        assert app.pending_io == PendingIo.None
+        assert app.model.status == "Open cancelled"
+
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Unsupported))
+        app.pending_io = .Export
+        let ran_export: bool = flush_pending_io(mut app)
+        assert ran_export
+        assert app.model.status == "Export dialog is not available on this host"
+    }
+}
+
+test "headless crop drags overlay and applies via enter or cancels via escape" {
+    let app = make_test_shell(40u32, 40u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    w.input_with(mut app, .Key { key: .Char { ch: 99u32 } }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.tool == Tool.Crop
+
+    let .Some(r) = w.rect_of(canvas_image_id()) else { assert false; return }
+    w.input_with(mut app, .Down { x: r.x + 8.0f32, y: r.y + 8.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Move { x: r.x + 28.0f32, y: r.y + 28.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: r.x + 28.0f32, y: r.y + 28.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.has_crop
+
+    // Escape cancels the pending crop.
+    w.input_with(mut app, .Key { key: .Escape }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert !app.model.has_crop
+    assert app.model.document.width == 40u32
+
+    // Drag again and apply with Enter.
+    w.input_with(mut app, .Down { x: r.x + 10.0f32, y: r.y + 10.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Move { x: r.x + 30.0f32, y: r.y + 30.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: r.x + 30.0f32, y: r.y + 30.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.has_crop
+
+    w.input_with(mut app, .Key { key: .Enter }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert !app.model.has_crop
+    assert app.model.document.width == 20u32
+    assert app.model.document.height == 20u32
+}
+
+test "headless opening differently sized image updates canvas layout bounds" {
+    let app = make_test_shell(200u32, 100u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let .Some(r0) = w.rect_of(canvas_image_id()) else { assert false; return }
+    assert r0.w > r0.h
+
+    // Encode a tall 60 x 180 PNG and open it into the existing shell.
+    let tall = Model.init(Document.empty_rgba(60u32, 180u32, 40u8, 120u8, 220u8, 255u8))
+    let png = Model.encode_png_bytes(tall)?
+    assert Model.try_open_bytes(mut app.model, png.view_of(), "tall.png")
+    update(mut app.model, .ZoomSet(fit_zoom(app.model.document.width, app.model.document.height)))
+    w.invalidate()
+    step_scene(mut w, app, mut sh)
+
+    let .Some(r1) = w.rect_of(canvas_image_id()) else { assert false; return }
+    assert r1.h > r1.w
+    assert app.model.document.width == 60u32
+    assert app.model.document.height == 180u32
+}
+
+test "headless brush bar switches tip shape cleanly" {
+    let app = make_test_shell(32u32, 32u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let ws = ui.key("root").child("workspace")
+    assert Model.brush_shape(app.model) == BrushShape.Round
+    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-shape-square"))
+    assert Model.brush_shape(app.model) == BrushShape.Square
+    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-shape-flat"))
+    assert Model.brush_shape(app.model) == BrushShape.Flat
+
+    // Clicking the brush size pill opens inline numeric input and updates size live.
+    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-size-val"))
+    assert app.editing_num == NumericTarget.BrushSize
+    w.input_with(mut app, .Key { key: .Enter }, draw_workspace, on_workspace)
+    assert app.editing_num == NumericTarget.None
+}
+
+test "headless layer rename and trim controls work cleanly" {
+    let app = make_test_shell(20u32, 20u32)
+    update(mut app.model, .SetBrushSize(1u32))
+    update(mut app.model, .SetBrushColor(255u8, 128u8, 0u8, 255u8))
+    update(mut app.model, .PointerDown(5i64, 5i64))
+    update(mut app.model, .PointerUp(5i64, 5i64))
+    update(mut app.model, .PointerDown(10i64, 12i64))
+    update(mut app.model, .PointerUp(10i64, 12i64))
+
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let ws = ui.key("root").child("workspace")
+    // Click Trim in context bar.
+    assert click_id(mut w, mut app, mut sh, ws.child("context-bar").child("trim-canvas"))
+    assert app.model.document.width == 6u32
+    assert app.model.document.height == 8u32
+
+    // Double-click layer name to rename inline, edit text, click checkmark tick.
+    let row0 = ws.child("main-zones").child("studio-dock-frame").child("studio-dock").child("layer-list").child("layer-row-0")
+    assert click_id(mut w, mut app, mut sh, row0.child("layer-select-0"))
+    assert click_id(mut w, mut app, mut sh, row0.child("layer-select-0"))
+    assert app.renaming_layer_idx == .Some(0u64)
+    app.rename_field = ui.TextField { value: "Lineart" }
+    w.invalidate()
+    step_scene(mut w, app, mut sh)
+    assert click_id(mut w, mut app, mut sh, row0.child("layer-inline-confirm"))
+    assert app.renaming_layer_idx is .None
+    assert app.model.document.layers[0].name == "Lineart"
+}
+
+test "headless move tool drags bottom-right handle to resize active layer" {
+    let app = make_test_shell(40u32, 40u32)
+    update(mut app.model, .SelectTool(.Move))
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let .Some(r) = w.rect_of(canvas_image_id()) else { assert false; return }
+    // Grab bottom-right handle at (r.x + r.w, r.y + r.h) and drag +20px diagonally.
+    let bx: f32 = r.x + r.w
+    let by: f32 = r.y + r.h
+    w.input_with(mut app, .Down { x: bx, y: by }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Move { x: bx + 20.0f32, y: by + 20.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: bx + 20.0f32, y: by + 20.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+
+    assert app.model.document.layers[0].width == 60u32
+    assert app.model.document.layers[0].height == 60u32
+}
+
+
+test "headless export dialog selects format and queues export io" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-file"))
+    let menu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, menu.child("m-export"))
+    assert Model.dialog(app.model) == DialogKind.ExportDocument
+
+    let panel = root.child("export-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, panel.child("export-fmt-row").child("fmt-${ExportFormat.Jpeg}"))
+    assert Model.export_format(app.model) == ExportFormat.Jpeg
+
+    assert click_id(mut w, mut app, mut sh, panel.child("export-dialog-actions").child("export-confirm"))
+    assert Model.dialog(app.model) == DialogKind.None
+    assert app.pending_io == PendingIo.Export
+}
+
+test "headless multi-tab bar creates switches and guards dirty tab close" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let tabs = root.child("workspace").child("main-zones").child("viewport").child("doc-tabs")
+    assert click_id(mut w, mut app, mut sh, tabs.child("tab-new"))
+    assert Model.tab_count(app.model) == 2u64
+
+    // Dirty tab 1 via AddLayer, then attempt to close it.
+    assert click_id(mut w, mut app, mut sh, root.child("workspace").child("main-zones").child("studio-dock-frame").child("studio-dock").child("layer-actions").child("layer-add"))
+    assert Model.tab_dirty(app.model, 1u64)
+
+    assert click_id(mut w, mut app, mut sh, tabs.child("tab-close-1"))
+    assert Model.dialog(app.model) == DialogKind.ConfirmDiscard
+
+    let dpanel = root.child("discard-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, dpanel.child("discard-actions").child("discard-confirm"))
+    assert Model.dialog(app.model) == DialogKind.None
+    assert Model.tab_count(app.model) == 1u64
+}
+
+test "headless selection tools and refine dialog update workspace state" {
+    let app = make_test_shell(24u32, 24u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    let dock = ws.child("main-zones").child("tool-dock-frame").child("tool-dock")
+    assert click_id(mut w, mut app, mut sh, dock.child("tool-${Tool.Lasso}"))
+    assert app.model.tool == Tool.Lasso
+    assert click_id(mut w, mut app, mut sh, dock.child("select-all"))
+    assert app.model.has_selection
+
+    assert click_id(mut w, mut app, mut sh, ws.child("selection-bar").child("sel-refine"))
+    assert Model.dialog(app.model) == DialogKind.RefineSelection
+
+    let rpanel = root.child("refine-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, rpanel.child("refine-actions").child("refine-apply"))
+    assert Model.dialog(app.model) == DialogKind.None
+}
+
+
+test "headless double-click layer name renames and color wheel updates brush color" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let dock = ui.key("root").child("workspace").child("main-zones").child("studio-dock-frame").child("studio-dock")
+    let row_btn = dock.child("layer-list").child("layer-row-0").child("layer-select-0")
+    assert click_id(mut w, mut app, mut sh, row_btn)
+    assert app.renaming_layer_idx is .None
+    assert click_id(mut w, mut app, mut sh, row_btn)
+    assert app.renaming_layer_idx == .Some(0u64)
+
+    // Cancel rename, then click color wheel SV square top-right (high S, high V).
+    app.renaming_layer_idx = .None
+    w.invalidate()
+    step_scene(mut w, app, mut sh)
+    let wheel_hit = dock.child("color-wheel-wrap").child("color-wheel-stack").child("color-wheel-hit")
+    let .Some(wr) = w.rect_of(wheel_hit) else { assert false; return }
+    w.input_with(mut app, .Down { x: wr.x + wr.w * 0.5f32 + 28.0f32, y: wr.y + wr.h * 0.5f32 - 28.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: wr.x + wr.w * 0.5f32 + 28.0f32, y: wr.y + wr.h * 0.5f32 - 28.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.model.brush_r > 200u8
+}
+
+
+test "headless konami code toggles bottom-right telemetry hud" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+    assert !app.perf_hud
+
+    let seq: [i32; 10] = [
+        ui.engine.HOST_KEY_UP,
+        ui.engine.HOST_KEY_UP,
+        ui.engine.HOST_KEY_DOWN,
+        ui.engine.HOST_KEY_DOWN,
+        ui.engine.HOST_KEY_LEFT,
+        ui.engine.HOST_KEY_RIGHT,
+        ui.engine.HOST_KEY_LEFT,
+        ui.engine.HOST_KEY_RIGHT,
+        98i32,
+        97i32,
+    ]
+    for k in seq {
+        let _ = advance_konami(mut app, k)
+    }
+    assert app.perf_hud
+    w.invalidate()
+    step_scene(mut w, app, mut sh)
+    let hud_id = ui.key("root").child("perf-hud-wrap").child("perf-hud-card").child("perf-hud-text")
+    assert w.rect_of(hud_id) is .Some(_)
+
+    // Entering the Konami Code again hides the HUD.
+    for k in seq {
+        let _ = advance_konami(mut app, k)
+    }
+    assert !app.perf_hud
+}
+
+
+test "headless preferences dialog resizable splitters fg bg swap and studio presets work" {
+    let app = make_test_shell(20u32, 20u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    // Open Preferences modal via Preferences dropdown and switch to Studio Blue + Large handles.
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-preferences"))
+    let pmenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, pmenu.child("m-prefs-modal"))
+    assert Model.dialog(app.model) == DialogKind.Preferences
+    let ppanel = root.child("prefs-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, ppanel.child("prefs-theme-row").child("theme-${StudioTheme.StudioBlue}"))
+    assert Model.theme(app.model) == StudioTheme.StudioBlue
+    assert click_id(mut w, mut app, mut sh, ppanel.child("prefs-handle-row").child("handle-${HandleSize.Large}"))
+    assert Model.handle_size(app.model) == HandleSize.Large
+    assert click_id(mut w, mut app, mut sh, ppanel.child("prefs-actions").child("prefs-done"))
+    assert Model.dialog(app.model) == DialogKind.None
+
+    // Drag 3-dot left resize grip right by +60pt -> widens left tool dock.
+    let lsplit = ws.child("main-zones").child("tool-dock-frame").child("left-resize-grip")
+    let .Some(lr) = w.rect_of(lsplit) else { assert false; return }
+    let w0: f32 = app.left_dock_w
+    w.input_with(mut app, .Down { x: lr.x + 4.0f32, y: lr.y + 12.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Move { x: lr.x + 64.0f32, y: lr.y + 12.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: lr.x + 64.0f32, y: lr.y + 12.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
+    assert app.left_dock_w > w0 + 40.0f32
+
+    // Switch Studio preset to LayersFocus -> collapses Color/Info group.
+    let dock = ws.child("main-zones").child("studio-dock-frame").child("studio-dock")
+    assert click_id(mut w, mut app, mut sh, dock.child("studio-presets").child("preset-${StudioPreset.LayersFocus}"))
+    assert !app.top_studio_open
+}
+
+
+test "headless text tool stamps text layer and size dialog switches physical units" {
+    let app = make_test_shell(120u32, 80u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("tool-dock-frame").child("tool-dock").child("tool-${Tool.Text}"))
+    assert app.model.tool == Tool.Text
+    assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("text-stamp"))
+    assert app.model.document.layers.len() == 2u64
+    assert app.model.document.layers[1].name == "Text: Vampix"
+
+    // Open Font Variations popover from the Frame Text bar, then close it.
+    assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("text-vars-btn"))
+    assert app.show_text_vars
+    assert click_id(mut w, mut app, mut sh, root.child("text-vars-pos").child("text-vars-card").child("tvars-close"))
+    assert !app.show_text_vars
+
+    // Test Document dropdown menu (Mirror View toggle).
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-document"))
+    let dmenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, dmenu.child("m-mirror"))
+    assert Model.mirror_view(app.model)
+
+    // Open New Document dialog via File dropdown and switch units to inches.
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-file"))
+    let fmenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, fmenu.child("m-new"))
+    let panel = root.child("size-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, panel.child("dialog-unit-row").child("unit-${MeasureUnit.In}"))
+    assert Model.dialog_unit(app.model) == MeasureUnit.In
+    assert app.field_w.value == "4.00"
+}

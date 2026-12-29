@@ -1,0 +1,4 @@
+blood=0.0.25
+blood_source=https://github.com/anomalyco/blood/tree/v0.0.25
+serumui_source=https://github.com/rishabhx29/serumui/commit/83338662fd323f414d9108d7c1ad7e8fd0b4b27f
+serumui_compatibility=reference-only; declares Blood 0.0.23
