@@ -1,0 +1,1187 @@
+namespace vampix
+
+fn make_doc(width: u32, height: u32) -> Document {
+    Document.empty_rgba(width, height, 0u8, 0u8, 0u8, 255u8)
+}
+
+fn make_clear_doc(width: u32, height: u32) -> Document {
+    Document.empty_rgba(width, height, 0u8, 0u8, 0u8, 0u8)
+}
+
+test "blank document has one visible srgb layer" {
+    let doc = Document.empty_rgba(4u32, 3u32, 238u8, 238u8, 238u8, 255u8)
+    assert doc.width == 4u32
+    assert doc.height == 3u32
+    assert doc.layers.len() == 1u64
+    assert doc.layers[0].visible
+    assert doc.profile.status == ProfileStatus.Assumed
+}
+
+test "invalid rgba dimensions are rejected" {
+    let empty_ok = try { Document.from_rgba(0u32, 3u32, Vec.with_capacity_u8(0u64), ProfileInfo { status: .Assumed, name: "sRGB", source: "test" })?; true } catch { EditError.OutOfBounds => false, _ => ? }
+    assert !empty_ok
+    let wrong_size_ok = try { Document.from_rgba(2u32, 2u32, Vec.with_capacity_u8(3u64), ProfileInfo { status: .Assumed, name: "sRGB", source: "test" })?; true } catch { EditError.OutOfBounds => false, _ => ? }
+    assert !wrong_size_ok
+}
+
+test "undo redo restores document snapshots" {
+    let h = History.init(make_doc(2u32, 2u32))
+    let next = Document.set_layer_visible(make_doc(2u32, 2u32), 0u64, false)?
+    History.commit(mut h, "Hide", next)
+    assert h.cursor == 1u64
+    assert !h.entries[1u64].document.layers[0].visible
+    History.undo(mut h)
+    assert h.cursor == 0u64
+    assert h.entries[0u64].document.layers[0].visible
+    assert History.can_redo(h)
+    History.redo(mut h)
+    assert h.cursor == 1u64
+    assert !h.entries[1u64].document.layers[0].visible
+}
+
+test "new commit discards redo branch" {
+    let h = History.init(make_doc(2u32, 2u32))
+    History.commit(mut h, "One", make_doc(3u32, 2u32))
+    History.commit(mut h, "Two", make_doc(4u32, 2u32))
+    History.undo(mut h)
+    History.commit(mut h, "Branch", make_doc(5u32, 2u32))
+    assert h.entries.len() == 3u64
+    assert h.cursor == 2u64
+    assert h.entries[2u64].document.width == 5u32
+    assert !History.can_redo(h)
+}
+
+test "undo and redo are safe at boundaries" {
+    let h = History.init(make_doc(2u32, 2u32))
+    assert !History.undo(mut h)
+    assert h.cursor == 0u64
+    assert !History.redo(mut h)
+    assert h.cursor == 0u64
+}
+
+test "persona tool and theme messages update state" {
+    let m = Model.init(make_doc(8u32, 6u32))
+    update(mut m, .SelectPersona(.Export))
+    update(mut m, .SelectTool(.Brush))
+    update(mut m, .ToggleTheme)
+    assert m.persona == Persona.Export
+    assert m.tool == Tool.Brush
+    assert m.light_ui
+}
+
+test "zoom is clamped and resettable" {
+    let m = Model.init(make_doc(8u32, 6u32))
+    for _: u64 in 0u64..100u64 { update(mut m, .ZoomIn) }
+    assert m.zoom == 32.0
+    for _: u64 in 0u64..100u64 { update(mut m, .ZoomOut) }
+    assert m.zoom == 0.05
+    update(mut m, .Pan(20.0, -10.0))
+    update(mut m, .ZoomReset)
+    assert m.zoom == 1.0
+    assert m.pan_x == 0.0
+    assert m.pan_y == 0.0
+}
+
+test "layer visibility is non destructive and undoable" {
+    let m = Model.init(make_doc(8u32, 6u32))
+    update(mut m, .ToggleLayer(0u64))
+    assert !Model.document(m).layers[0].visible
+    assert m.history.entries.len() == 2u64
+    update(mut m, .Undo)
+    assert Model.document(m).layers[0].visible
+    update(mut m, .ToggleLayer(99u64))
+    assert m.history.entries.len() == 2u64
+}
+
+test "escape dismisses shortcut overlay" {
+    let m = Model.init(make_doc(8u32, 6u32))
+    update(mut m, .ToggleShortcuts)
+    assert m.show_shortcuts
+    update(mut m, .DismissOverlay)
+    assert !m.show_shortcuts
+}
+
+test "brush paints a pixel and undo redo restores it" {
+    let m = Model.init(make_clear_doc(4u32, 4u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m, .PointerDown(1i64, 1i64))
+    update(mut m, .PointerUp(1i64, 1i64))
+    let off: u64 = (1u64 * 4u64 + 1u64) * 4u64
+    assert Model.document(m).layers[0].pixels[off] == 255u8
+    assert m.history.entries.len() == 2u64
+    update(mut m, .Undo)
+    assert Model.document(m).layers[0].pixels[off] == 0u8
+    update(mut m, .Redo)
+    assert Model.document(m).layers[0].pixels[off] == 255u8
+}
+
+test "eraser clears opaque pixels and is undoable" {
+    let m = Model.init(make_doc(4u32, 4u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SelectTool(.Eraser))
+    let off: u64 = (2u64 * 4u64 + 2u64) * 4u64
+    assert Model.document(m).layers[0].pixels[off + 3u64] == 255u8
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerUp(2i64, 2i64))
+    assert Model.document(m).layers[0].pixels[off + 3u64] == 0u8
+    update(mut m, .Undo)
+    assert Model.document(m).layers[0].pixels[off + 3u64] == 255u8
+}
+
+test "selection clips painting to the marquee" {
+    let m = Model.init(make_clear_doc(8u32, 8u32))
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(1i64, 1i64))
+    update(mut m, .PointerMove(6i64, 6i64))
+    update(mut m, .PointerUp(6i64, 6i64))
+    assert m.has_selection
+    update(mut m, .SelectTool(.Brush))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    assert Model.document(m).layers[0].pixels[0u64] == 0u8
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerUp(2i64, 2i64))
+    let off: u64 = (2u64 * 8u64 + 2u64) * 4u64
+    assert Model.document(m).layers[0].pixels[off] == 255u8
+}
+
+test "small marquee under 4 pixels clears existing selection" {
+    let m = Model.init(make_clear_doc(16u32, 16u32))
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerMove(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    assert m.has_selection
+    update(mut m, .PointerDown(4i64, 4i64))
+    update(mut m, .PointerMove(6i64, 6i64))
+    update(mut m, .PointerUp(6i64, 6i64))
+    assert !m.has_selection
+}
+
+test "layers can be added duplicated selected reordered and deleted" {
+    let m = Model.init(make_doc(4u32, 4u32))
+    update(mut m, .AddLayer)
+    assert m.document.layers.len() == 2u64
+    assert m.document.active_layer == 1u64
+    update(mut m, .DuplicateLayer)
+    assert m.document.layers.len() == 3u64
+    assert m.document.active_layer == 2u64
+    update(mut m, .MoveLayerDown)
+    assert m.document.active_layer == 1u64
+    update(mut m, .SelectLayer(0u64))
+    update(mut m, .DeleteLayer)
+    assert m.document.layers.len() == 2u64
+    assert m.document.active_layer == 0u64
+}
+
+test "the final layer cannot be deleted" {
+    let m = Model.init(make_doc(2u32, 2u32))
+    update(mut m, .DeleteLayer)
+    assert m.document.layers.len() == 1u64
+    assert m.status == "Cannot delete the last layer"
+}
+
+test "layer opacity and ordering are composited from bottom to top" {
+    let m = Model.init(make_clear_doc(1u32, 1u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    update(mut m, .AddLayer)
+    update(mut m, .SetBrushColor(0u8, 0u8, 255u8, 255u8))
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    let solid = Document.composite_rgba(Model.document(m))
+    assert solid[0u64] == 0u8
+    assert solid[2u64] == 255u8
+    update(mut m, .SetLayerOpacity(1u64, 128u8))
+    let mixed = Document.composite_rgba(Model.document(m))
+    assert mixed[0u64] > 0u8
+    assert mixed[2u64] > 0u8
+}
+
+test "crop creates a new document with the selected pixels" {
+    let m = Model.init(make_clear_doc(8u32, 8u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(255u8, 40u8, 60u8, 255u8))
+    update(mut m, .PointerDown(4i64, 4i64))
+    update(mut m, .PointerUp(4i64, 4i64))
+    update(mut m, .SelectTool(.Crop))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerMove(7i64, 7i64))
+    update(mut m, .PointerUp(7i64, 7i64))
+    assert m.has_crop
+    update(mut m, .CropRequested)
+    let cropped = Model.document(m)
+    assert cropped.width == 5u32
+    assert cropped.height == 5u32
+    assert cropped.layers[0].offset_x == 0i32
+    assert cropped.layers[0].offset_y == 0i32
+    let (r, g, b, a) = Document.sample_rgba(cropped, 2u32, 2u32)
+    assert r == 255u8 && g == 40u8 && b == 60u8 && a == 255u8
+    assert m.history.entries.len() == 3u64
+}
+
+test "invalid crop rectangles are rejected" {
+    let doc = make_doc(2u32, 2u32)
+    let bad_ok = try { Document.crop(doc, CropRect { x: 1u32, y: 1u32, width: 2u32, height: 2u32 })?; true } catch { EditError.InvalidCrop => false, _ => ? }
+    assert !bad_ok
+}
+
+test "document resize scales all layers and preserves count" {
+    let m = Model.init(make_doc(4u32, 2u32))
+    update(mut m, .ResizeDocument(2u32, 1u32))
+    assert m.document.width == 2u32
+    assert m.document.height == 1u32
+    assert m.document.layers[0].width == 2u32
+    assert m.document.layers[0].height == 1u32
+    assert m.document.layers[0].pixels.len() == 8u64
+    update(mut m, .Undo)
+    assert m.document.width == 4u32
+}
+
+test "canvas resize changes bounds without rescaling layer pixels" {
+    let m = Model.init(make_doc(4u32, 4u32))
+    update(mut m, .ResizeCanvas(2u32, 3u32))
+    assert m.document.width == 2u32
+    assert m.document.height == 3u32
+    assert m.document.layers[0].width == 4u32
+    assert m.document.layers[0].pixels.len() == 64u64
+}
+
+test "active layer can be scaled and moved with undo support" {
+    let m = Model.init(make_doc(4u32, 4u32))
+    update(mut m, .ScaleActiveLayer(2u32, 2u32))
+    assert m.document.layers[0].width == 2u32
+    assert m.document.layers[0].height == 2u32
+    update(mut m, .MoveActiveLayer(3i32, -2i32))
+    assert m.document.layers[0].offset_x == 3i32
+    assert m.document.layers[0].offset_y == -2i32
+    update(mut m, .Undo)
+    update(mut m, .Undo)
+    assert m.document.layers[0].width == 4u32
+}
+
+test "history memory limit keeps the current snapshot" {
+    let h = History.with_limit(make_doc(4u32, 4u32), 32u64)
+    History.commit(mut h, "One", make_doc(4u32, 4u32))
+    History.commit(mut h, "Two", make_doc(4u32, 4u32))
+    assert h.entries.len() == 1u64
+    assert h.cursor == 0u64
+    assert h.entries[0u64].label == "Two"
+}
+
+test "color picker copies the sampled color into the brush" {
+    let m = Model.init(make_doc(1u32, 1u32))
+    update(mut m, .SelectTool(.ColorPicker))
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    assert m.brush_r == 0u8
+    assert m.brush_g == 0u8
+    assert m.brush_b == 0u8
+    assert m.brush_a == 255u8
+}
+
+test "new document replaces state and resets zoom" {
+    let m = Model.init(make_doc(8u32, 6u32))
+    update(mut m, .ZoomIn)
+    update(mut m, .NewDocument(10u32, 7u32))
+    assert m.document.width == 10u32
+    assert m.document.height == 7u32
+    assert m.zoom == 1.0
+    assert m.history.entries.len() == 1u64
+    let (_, _, _, a) = Document.sample_rgba(Model.document(m), 0u32, 0u32)
+    assert a == 0u8
+}
+
+test "png encode and decode round trip preserves pixels" {
+    let m = Model.init(make_clear_doc(2u32, 2u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(10u8, 20u8, 30u8, 255u8))
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    let bytes = Document.encode_png(Model.document(m))?
+    assert bytes.len() > 8u64
+    let decoded = Document.decode_image(bytes.view_of())?
+    assert decoded.width == 2u32
+    assert decoded.height == 2u32
+    assert decoded.layers[0].pixels[0u64] == 10u8
+    assert decoded.layers[0].pixels[1u64] == 20u8
+    assert decoded.layers[0].pixels[2u64] == 30u8
+}
+
+test "dialogs clamp dimensions and cancel without changing document" {
+    let m = Model.init(make_doc(64u32, 48u32))
+    let rev0: u64 = Model.revision(m)
+    update(mut m, .OpenResizeDocumentDialog)
+    assert Model.dialog(m) == DialogKind.ResizeDocument
+    assert Model.dialog_size(m) == (64u32, 48u32)
+    update(mut m, .DialogWidthDelta(-1000i32))
+    update(mut m, .DialogHeightDelta(10000i32))
+    assert Model.dialog_size(m) == (1u32, 4096u32)
+    update(mut m, .CloseDialog)
+    assert Model.dialog(m) == DialogKind.None
+    assert m.document.width == 64u32
+    assert m.document.height == 48u32
+    assert Model.revision(m) == rev0
+}
+
+test "confirming dialogs applies new resize canvas and scale layer" {
+    let m = Model.init(make_doc(16u32, 12u32))
+    update(mut m, .OpenNewDialog)
+    assert Model.dialog(m) == DialogKind.NewDocument
+    update(mut m, .DialogWidthDelta(-1100i32))
+    update(mut m, .DialogHeightDelta(-750i32))
+    update(mut m, .ConfirmDialog)
+    assert Model.dialog(m) == DialogKind.None
+    assert m.document.width == 100u32
+    assert m.document.height == 50u32
+
+    let rev1: u64 = Model.revision(m)
+    update(mut m, .OpenResizeDocumentDialog)
+    update(mut m, .DialogWidthDelta(-50i32))
+    update(mut m, .DialogHeightDelta(-25i32))
+    update(mut m, .ConfirmDialog)
+    assert m.document.width == 50u32
+    assert m.document.height == 25u32
+    assert m.document.layers[0].width == 50u32
+    assert Model.revision(m) > rev1
+
+    let rev2: u64 = Model.revision(m)
+    update(mut m, .OpenResizeCanvasDialog)
+    update(mut m, .DialogWidthDelta(-10i32))
+    update(mut m, .ConfirmDialog)
+    assert m.document.width == 40u32
+    assert m.document.layers[0].width == 50u32
+    assert Model.revision(m) > rev2
+
+    let rev3: u64 = Model.revision(m)
+    update(mut m, .OpenScaleLayerDialog)
+    assert Model.dialog_size(m) == (50u32, 25u32)
+    update(mut m, .DialogWidthDelta(-20i32))
+    update(mut m, .DialogHeightDelta(-5i32))
+    update(mut m, .ConfirmDialog)
+    assert m.document.layers[0].width == 30u32
+    assert m.document.layers[0].height == 20u32
+    assert Model.revision(m) > rev3
+
+    update(mut m, .Undo)
+    assert m.document.layers[0].width == 50u32
+}
+
+test "try_open_bytes loads valid png and rejects corrupt bytes" {
+    let src = Model.init(make_clear_doc(3u32, 2u32))
+    update(mut src, .SetBrushSize(1u32))
+    update(mut src, .SetBrushColor(12u8, 34u8, 56u8, 255u8))
+    update(mut src, .PointerDown(1i64, 0i64))
+    update(mut src, .PointerUp(1i64, 0i64))
+    let png = Model.encode_png_bytes(src)?
+
+    let dst = Model.init(make_doc(8u32, 8u32))
+    let rev_before: u64 = Model.revision(dst)
+    let bad: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+    assert !Model.try_open_bytes(mut dst, bad, "bad.png")
+    assert dst.document.width == 8u32
+    assert Model.revision(dst) == rev_before
+
+    assert Model.try_open_bytes(mut dst, png.view_of(), "good.png")
+    assert dst.document.width == 3u32
+    assert dst.document.height == 2u32
+    assert dst.document.source_path == "good.png"
+    assert !dst.document.dirty
+    assert Model.revision(dst) > rev_before
+    let (r, g, b, a) = Document.sample_rgba(Model.document(dst), 1u32, 0u32)
+    assert r == 12u8 && g == 34u8 && b == 56u8 && a == 255u8
+}
+
+test "revision increments on document mutations and undo redo" {
+    let m = Model.init(make_clear_doc(4u32, 4u32))
+    let r0: u64 = Model.revision(m)
+    update(mut m, .AddLayer)
+    let r1: u64 = Model.revision(m)
+    assert r1 > r0
+    update(mut m, .SetLayerOpacity(1u64, 128u8))
+    let r2: u64 = Model.revision(m)
+    assert r2 > r1
+    update(mut m, .Undo)
+    let r3: u64 = Model.revision(m)
+    assert r3 > r2
+    update(mut m, .Redo)
+    let r4: u64 = Model.revision(m)
+    assert r4 > r3
+}
+
+test "anti-aliased brush softens edges and eraser creates transparency" {
+    let m = Model.init(make_clear_doc(20u32, 20u32))
+    update(mut m, .SetBrushSize(9u32))
+    update(mut m, .SetBrushColor(200u8, 100u8, 50u8, 255u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    let (_, _, _, center_a) = Document.sample_rgba(Model.document(m), 10u32, 10u32)
+    let (_, _, _, edge_a) = Document.sample_rgba(Model.document(m), 14u32, 10u32)
+    assert center_a == 255u8
+    assert edge_a > 0u8 && edge_a < 255u8
+    update(mut m, .SelectTool(.Eraser))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    let (_, _, _, erased_a) = Document.sample_rgba(Model.document(m), 10u32, 10u32)
+    assert erased_a == 0u8
+}
+
+test "curved brush stroke smooths corners via quadratic bezier and undoes cleanly" {
+    let m = Model.init(make_clear_doc(40u32, 40u32))
+    update(mut m, .SetBrushSize(5u32))
+    update(mut m, .SetBrushColor(220u8, 40u8, 60u8, 255u8))
+    // L-shaped raw samples: (4, 4) -> (36, 4) -> (36, 36).
+    // The midpoint quadratic Bezier from (20, 4) through control (36, 4) to (36, 20)
+    // passes through (32, 8) at t = 0.5 rather than hitting the sharp corner (36, 4).
+    update(mut m, .PointerDown(4i64, 4i64))
+    update(mut m, .PointerMove(36i64, 4i64))
+    update(mut m, .PointerMove(36i64, 36i64))
+    update(mut m, .PointerUp(36i64, 36i64))
+    let (cr, _, _, ca) = Document.sample_rgba(Model.document(m), 32u32, 8u32)
+    assert cr == 220u8 && ca > 0u8
+    let (_, _, _, sharp_corner_a) = Document.sample_rgba(Model.document(m), 36u32, 4u32)
+    assert sharp_corner_a == 0u8
+    update(mut m, .Undo)
+    let (_, _, _, undone_a) = Document.sample_rgba(Model.document(m), 32u32, 8u32)
+    assert undone_a == 0u8
+    update(mut m, .Redo)
+    let (_, _, _, redone_a) = Document.sample_rgba(Model.document(m), 32u32, 8u32)
+    assert redone_a > 0u8
+}
+
+test "brush opacity caps single stroke while flow controls per-dab density" {
+    let m = Model.init(make_clear_doc(20u32, 20u32))
+    update(mut m, .SetBrushSize(5u32))
+    update(mut m, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m, .SetBrushOpacity(100u8))
+    update(mut m, .SetBrushFlow(80u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerMove(10i64, 10i64))
+    update(mut m, .PointerMove(10i64, 10i64))
+    update(mut m, .PointerMove(10i64, 10i64))
+    update(mut m, .PointerMove(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    let (_, _, _, a_single) = Document.sample_rgba(Model.document(m), 10u32, 10u32)
+    assert a_single > 0u8 && a_single <= 100u8
+
+    // Flow test: lower flow deposits less alpha in a single dab at full opacity.
+    let m_low = Model.init(make_clear_doc(20u32, 20u32))
+    update(mut m_low, .SetBrushSize(5u32))
+    update(mut m_low, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m_low, .SetBrushOpacity(255u8))
+    update(mut m_low, .SetBrushFlow(64u8))
+    update(mut m_low, .PointerDown(10i64, 10i64))
+    update(mut m_low, .PointerUp(10i64, 10i64))
+    let (_, _, _, a_flow) = Document.sample_rgba(Model.document(m_low), 10u32, 10u32)
+    assert a_flow > 0u8 && a_flow < 200u8
+}
+
+test "brush hardness and shapes change dab profile accurately" {
+    // Hardness 0% softens midway pixel more than Hardness 100%.
+    let m_soft = Model.init(make_clear_doc(32u32, 32u32))
+    update(mut m_soft, .SetBrushSize(17u32))
+    update(mut m_soft, .SetBrushColor(200u8, 50u8, 50u8, 255u8))
+    update(mut m_soft, .SetBrushHardness(0u8))
+    update(mut m_soft, .PointerDown(16i64, 16i64))
+    update(mut m_soft, .PointerUp(16i64, 16i64))
+    let (_, _, _, soft_mid_a) = Document.sample_rgba(Model.document(m_soft), 21u32, 16u32)
+
+    let m_hard = Model.init(make_clear_doc(32u32, 32u32))
+    update(mut m_hard, .SetBrushSize(17u32))
+    update(mut m_hard, .SetBrushColor(200u8, 50u8, 50u8, 255u8))
+    update(mut m_hard, .SetBrushHardness(100u8))
+    update(mut m_hard, .PointerDown(16i64, 16i64))
+    update(mut m_hard, .PointerUp(16i64, 16i64))
+    let (_, _, _, hard_mid_a) = Document.sample_rgba(Model.document(m_hard), 21u32, 16u32)
+    assert soft_mid_a > 0u8 && soft_mid_a < hard_mid_a
+
+    // Square shape fills diagonal corner (21, 21) that Round leaves unpainted.
+    let m_sq = Model.init(make_clear_doc(32u32, 32u32))
+    update(mut m_sq, .SetBrushSize(13u32))
+    update(mut m_sq, .SetBrushColor(20u8, 200u8, 80u8, 255u8))
+    update(mut m_sq, .SetBrushHardness(100u8))
+    update(mut m_sq, .SetBrushShape(.Square))
+    update(mut m_sq, .PointerDown(16i64, 16i64))
+    update(mut m_sq, .PointerUp(16i64, 16i64))
+    let (_, _, _, sq_corner_a) = Document.sample_rgba(Model.document(m_sq), 21u32, 21u32)
+    assert sq_corner_a == 255u8
+
+    let m_rd = Model.init(make_clear_doc(32u32, 32u32))
+    update(mut m_rd, .SetBrushSize(13u32))
+    update(mut m_rd, .SetBrushColor(20u8, 200u8, 80u8, 255u8))
+    update(mut m_rd, .SetBrushHardness(100u8))
+    update(mut m_rd, .SetBrushShape(.Round))
+    update(mut m_rd, .PointerDown(16i64, 16i64))
+    update(mut m_rd, .PointerUp(16i64, 16i64))
+    let (_, _, _, rd_corner_a) = Document.sample_rgba(Model.document(m_rd), 21u32, 21u32)
+    assert rd_corner_a == 0u8
+}
+
+test "dirty rect incremental composite matches full composite" {
+    let m = Model.init(make_clear_doc(32u32, 32u32))
+    let need: u64 = 32u64 * 32u64 * 4u64
+    let comp = Vec.filled(need, 0u8)
+    let prev = Vec.filled(need, 0u8)
+    let _ = Model.take_dirty_rect(mut m)
+
+    update(mut m, .SetBrushSize(7u32))
+    update(mut m, .SetBrushColor(90u8, 140u8, 210u8, 255u8))
+    update(mut m, .PointerDown(12i64, 14i64))
+    update(mut m, .PointerMove(20i64, 18i64))
+    update(mut m, .PointerUp(20i64, 18i64))
+
+    let .Some(dirty) = Model.take_dirty_rect(mut m) else { assert false; return }
+    assert dirty.width < 32u32 || dirty.height < 32u32
+    {
+        let cs = comp.slice_mut(0u64, need)
+        let ps = prev.slice_mut(0u64, need)
+        Document.composite_rect_into(m.document, mut cs, mut ps, dirty.x, dirty.y, dirty.x + dirty.width, dirty.y + dirty.height)
+    }
+    let full = Document.composite_rgba(m.document)
+    for i: u64 in 0u64..need {
+        assert comp[i] == full[i]
+    }
+}
+
+test "anchored canvas resize shifts layer offsets accurately and is undoable" {
+    let m = Model.init(make_doc(10u32, 10u32))
+    update(mut m, .OpenResizeCanvasDialog)
+    assert Model.dialog_anchor(m) == CanvasAnchor.Center
+    update(mut m, .SetDialogWidth(20u32))
+    update(mut m, .SetDialogHeight(30u32))
+    update(mut m, .ConfirmDialog)
+    assert m.document.width == 20u32
+    assert m.document.height == 30u32
+    assert m.document.layers[0].offset_x == 5i32
+    assert m.document.layers[0].offset_y == 10i32
+    assert m.document.layers[0].width == 10u32
+
+    update(mut m, .Undo)
+    assert m.document.width == 10u32
+    assert m.document.layers[0].offset_x == 0i32
+    assert m.document.layers[0].offset_y == 0i32
+
+    update(mut m, .OpenResizeCanvasDialog)
+    update(mut m, .SetDialogAnchor(.BottomRight))
+    update(mut m, .SetDialogWidth(16u32))
+    update(mut m, .SetDialogHeight(14u32))
+    update(mut m, .ConfirmDialog)
+    assert m.document.layers[0].offset_x == 6i32
+    assert m.document.layers[0].offset_y == 4i32
+}
+
+test "trim transparent crops tightly to opaque pixels and handles empty canvas" {
+    let empty_m = Model.init(make_clear_doc(12u32, 12u32))
+    update(mut empty_m, .TrimCanvas)
+    assert empty_m.document.width == 12u32
+    assert empty_m.status == "Canvas is completely transparent"
+
+    let m = Model.init(make_clear_doc(20u32, 20u32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(10u8, 200u8, 30u8, 255u8))
+    update(mut m, .PointerDown(5i64, 7i64))
+    update(mut m, .PointerUp(5i64, 7i64))
+    update(mut m, .PointerDown(12i64, 15i64))
+    update(mut m, .PointerUp(12i64, 15i64))
+    update(mut m, .TrimCanvas)
+    assert m.document.width == 8u32
+    assert m.document.height == 9u32
+    assert m.document.layers[0].offset_x == 0i32
+    assert m.document.layers[0].offset_y == 0i32
+    let (r, g, b, a) = Document.sample_rgba(Model.document(m), 0u32, 0u32)
+    assert r == 10u8 && g == 200u8 && b == 30u8 && a == 255u8
+    update(mut m, .Undo)
+    assert m.document.width == 20u32
+}
+
+test "aspect ratio lock dpi and resampling filters work in resize dialog" {
+    let m = Model.init(make_doc(100u32, 50u32))
+    assert m.document.dpi == 300u32
+    update(mut m, .OpenResizeDocumentDialog)
+    update(mut m, .ToggleDialogAspectLock)
+    assert Model.dialog_lock_aspect(m)
+    update(mut m, .SetDialogWidth(200u32))
+    assert Model.dialog_size(m) == (200u32, 100u32)
+    update(mut m, .SetDialogDpi(150u32))
+    update(mut m, .SetDialogFilter(.Nearest))
+    assert Model.dialog_filter(m) == ResampleFilter.Nearest
+    update(mut m, .ConfirmDialog)
+    assert m.document.width == 200u32
+    assert m.document.height == 100u32
+    assert m.document.dpi == 150u32
+}
+
+test "move tool 8 handles keep aspect by default freeform with shift center with ctrl and flip on crossover" {
+    // 20 x 10 layer with a red pixel on the left side (2, 5) to detect horizontal flip.
+    let m = Model.init(make_clear_doc(40u32, 40u32))
+    update(mut m, .ScaleActiveLayer(20u32, 10u32))
+    update(mut m, .MoveActiveLayer(10i32, 15i32))
+    update(mut m, .SetBrushSize(1u32))
+    update(mut m, .SetBrushColor(255u8, 0u8, 0u8, 255u8))
+    update(mut m, .PointerDown(12i64, 20i64))
+    update(mut m, .PointerUp(12i64, 20i64))
+    update(mut m, .SelectTool(.Move))
+
+    // 1. Default (Shift=false): drag BottomRight from (30, 25) to (50, 25) -> doubles width to 40, keeps 2:1 aspect -> height 20.
+    update(mut m, .SetModifiers(false, false))
+    update(mut m, .BeginTransform(.BottomRight, 30i64, 25i64))
+    update(mut m, .PointerMove(50i64, 25i64))
+    update(mut m, .PointerUp(50i64, 25i64))
+    assert m.document.layers[0].width == 40u32
+    assert m.document.layers[0].height == 20u32
+    update(mut m, .Undo)
+
+    // 2. Shift=true (freeform): drag MidRight from (30, 20) to (40, 20) -> width 30, height stays 10.
+    update(mut m, .SetModifiers(true, false))
+    update(mut m, .BeginTransform(.MidRight, 30i64, 20i64))
+    update(mut m, .PointerMove(40i64, 20i64))
+    update(mut m, .PointerUp(40i64, 20i64))
+    assert m.document.layers[0].width == 30u32
+    assert m.document.layers[0].height == 10u32
+    update(mut m, .Undo)
+
+    // 3. Ctrl=true + Shift=true (keep same center at x=20): drag MidRight to x=35 -> width 30, offset_x=5.
+    update(mut m, .SetModifiers(true, true))
+    update(mut m, .BeginTransform(.MidRight, 30i64, 20i64))
+    update(mut m, .PointerMove(35i64, 20i64))
+    update(mut m, .PointerUp(35i64, 20i64))
+    assert m.document.layers[0].width == 30u32
+    assert m.document.layers[0].offset_x == 5i32
+    update(mut m, .Undo)
+
+    // 4. Crossover flip: drag MidRight (x=30) past MidLeft (x=10) to x=-10 -> flips horizontally (red pixel moves to right side).
+    update(mut m, .SetModifiers(true, false))
+    update(mut m, .BeginTransform(.MidRight, 30i64, 20i64))
+    update(mut m, .PointerMove(-10i64, 20i64))
+    update(mut m, .PointerUp(-10i64, 20i64))
+    assert m.document.layers[0].width == 20u32
+    assert m.document.layers[0].offset_x == -10i32
+    // Original red pixel was at local x=2; after horizontal flip of width 20, it lands near local x=17.
+    let flipped_off: u64 = (5u64 * 20u64 + 17u64) * 4u64
+    assert m.document.layers[0].pixels[flipped_off] > 200u8
+}
+
+test "ninth rotate handle rotates active layer and undoes cleanly" {
+    let m = Model.init(make_clear_doc(40u32, 40u32))
+    update(mut m, .ScaleActiveLayer(20u32, 10u32))
+    update(mut m, .MoveActiveLayer(10i32, 15i32))
+    update(mut m, .SetBrushSize(3u32))
+    update(mut m, .SetBrushColor(0u8, 255u8, 0u8, 255u8))
+    update(mut m, .PointerDown(20i64, 20i64))
+    update(mut m, .PointerUp(20i64, 20i64))
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .SetModifiers(false, false))
+    // Rotate 90 degrees clockwise: start above center (20, 0), move to right of center (40, 20).
+    update(mut m, .BeginTransform(.Rotate, 20i64, 0i64))
+    update(mut m, .PointerMove(40i64, 20i64))
+    update(mut m, .PointerUp(40i64, 20i64))
+    // 20 x 10 rotated 90 deg becomes ~10 x 20.
+    assert m.document.layers[0].height > m.document.layers[0].width
+    update(mut m, .Undo)
+    assert m.document.layers[0].width == 20u32
+    assert m.document.layers[0].height == 10u32
+}
+
+test "pressing ctrl mid-drag immediately locks resize around original center" {
+    let m = Model.init(make_clear_doc(60u32, 60u32))
+    update(mut m, .ScaleActiveLayer(20u32, 10u32))
+    update(mut m, .MoveActiveLayer(20i32, 25i32))
+    // Original box: x=20..40 (center 30), y=25..35 (center 30).
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .SetModifiers(false, false))
+    update(mut m, .BeginTransform(.BottomRight, 40i64, 35i64))
+    update(mut m, .PointerMove(50i64, 40i64))
+    // Now press Ctrl while still holding the handle at (50, 40) without moving mouse.
+    update(mut m, .SetModifiers(false, true))
+    // Center must remain (30, 30): x goes from 10..50 (w=40), y goes from 20..40 (h=20).
+    assert m.document.layers[0].width == 40u32
+    assert m.document.layers[0].height == 20u32
+    assert m.document.layers[0].offset_x == 10i32
+    assert m.document.layers[0].offset_y == 20i32
+    update(mut m, .PointerUp(50i64, 40i64))
+}
+
+
+test "multi-format export encodes png jpeg webp gif bmp qoi ppm and decodes back" {
+    let m = Model.init(Document.empty_rgba(12u32, 10u32, 40u8, 120u8, 200u8, 255u8))
+    let fmts: [ExportFormat; 7] = [.Png, .Jpeg, .Webp, .Gif, .Bmp, .Qoi, .Ppm]
+    for fmt in fmts {
+        let encoded = Model.try_export_bytes(m, fmt, 90u32)
+        assert encoded is .Ok(_)
+        if encoded is .Ok(bytes) {
+            assert bytes.len() > 8u64
+            let m2 = Model.init(Document.blank(4u32, 4u32))
+            assert Model.try_open_bytes(mut m2, bytes.view_of(), "test.${export_format_ext(fmt)}")
+            assert m2.document.width == 12u32
+            assert m2.document.height == 10u32
+        }
+    }
+}
+
+test "vmpx project round-trips layers offsets dpi opacity visibility and history" {
+    let m = Model.init(Document.empty_rgba(16u32, 16u32, 10u8, 20u8, 30u8, 255u8))
+    m.document.dpi = 600u32
+    update(mut m, .AddLayer)
+    update(mut m, .RenameLayer("Ink"))
+    update(mut m, .SetLayerOpacity(1u64, 180u8))
+    update(mut m, .MoveActiveLayer(3i32, -2i32))
+    update(mut m, .SetLayerVisible(0u64, false))
+    let bytes: Vec<u8> = Model.encode_vmpx_bytes(m)
+    assert is_vmpx_bytes(bytes.view_of())
+
+    let m2 = Model.init(Document.blank(4u32, 4u32))
+    assert Model.try_open_bytes(mut m2, bytes.view_of(), "project.vmpx")
+    assert m2.document.width == 16u32
+    assert m2.document.height == 16u32
+    assert m2.document.dpi == 600u32
+    assert m2.document.layers.len() == 2u64
+    assert m2.document.layers[0].visible == false
+    assert m2.document.layers[1].name == "Ink"
+    assert m2.document.layers[1].opacity == 180u8
+    assert m2.document.layers[1].offset_x == 3i32
+    assert m2.document.layers[1].offset_y == -2i32
+    assert History.can_undo(m2.history)
+}
+
+test "multi-document tabs isolate state and dirty close triggers confirm discard" {
+    let m = Model.init(Document.blank(20u32, 20u32))
+    assert Model.tab_count(m) == 1u64
+    update(mut m, .NewTab)
+    assert Model.tab_count(m) == 2u64
+    assert Model.active_tab_index(m) == 1u64
+
+    // Dirty tab 1 via AddLayer, switch back to tab 0, verify tab 0 is still clean.
+    update(mut m, .AddLayer)
+    assert Model.tab_dirty(m, 1u64)
+    update(mut m, .SelectTab(0u64))
+    assert Model.active_tab_index(m) == 0u64
+    assert !Model.tab_dirty(m, 0u64)
+
+    // Request closing dirty tab 1 triggers ConfirmDiscard modal.
+    update(mut m, .RequestCloseTab(1u64))
+    assert Model.dialog(m) == DialogKind.ConfirmDiscard
+    update(mut m, .CancelDiscard)
+    assert Model.dialog(m) == DialogKind.None
+    assert Model.tab_count(m) == 2u64
+
+    // Confirming discard closes tab 1.
+    update(mut m, .RequestCloseTab(1u64))
+    update(mut m, .ConfirmDiscardAction)
+    assert Model.tab_count(m) == 1u64
+}
+
+test "clipboard selection copy and paste creates centered layer with undo" {
+    let m = Model.init(Document.empty_rgba(20u32, 20u32, 250u8, 100u8, 50u8, 255u8))
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    let png = Model.encode_selection_png_bytes(m)
+    assert png is .Ok(_)
+    if png is .Ok(bytes) {
+        update(mut m, .PasteImageBytes(bytes))
+        assert m.document.layers.len() == 2u64
+        assert m.document.layers[1].name == "Pasted Layer"
+        assert m.document.layers[1].width == 8u32
+        update(mut m, .Undo)
+        assert m.document.layers.len() == 1u64
+    }
+}
+
+test "elliptical marquee and polygonal lasso clip brush strokes accurately" {
+    let m = Model.init(Document.blank(30u32, 30u32))
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .SetMarqueeShape(.Ellipse))
+    update(mut m, .PointerDown(5i64, 5i64))
+    update(mut m, .PointerUp(25i64, 25i64))
+    assert m.has_selection
+    // Corner of bounding box (5,5) is outside the inscribed ellipse; center (15,15) is inside.
+    assert SelectionMask.alpha_at(m.selection_mask, 5i64, 5i64) == 0u8
+    assert SelectionMask.alpha_at(m.selection_mask, 15i64, 15i64) == 255u8
+
+    // Paint over both points: only center should receive paint.
+    update(mut m, .SelectTool(.Brush))
+    update(mut m, .SetBrushSize(3u32))
+    update(mut m, .SetBrushColor(220u8, 30u8, 40u8, 255u8))
+    update(mut m, .PointerDown(5i64, 5i64))
+    update(mut m, .PointerUp(5i64, 5i64))
+    let (_, _, _, ca) = Document.sample_rgba(Model.document(m), 5u32, 5u32)
+    assert ca == 0u8
+    update(mut m, .PointerDown(15i64, 15i64))
+    update(mut m, .PointerUp(15i64, 15i64))
+    let (ir, _, _, ia) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    assert ir == 220u8 && ia == 255u8
+
+    // Polygonal lasso triangle.
+    update(mut m, .SelectTool(.Lasso))
+    update(mut m, .SetLassoMode(.Polygonal))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerDown(20i64, 2i64))
+    update(mut m, .PointerDown(2i64, 20i64))
+    update(mut m, .CloseLassoPolygon)
+    assert m.has_selection
+    assert SelectionMask.alpha_at(m.selection_mask, 5i64, 5i64) == 255u8
+    assert SelectionMask.alpha_at(m.selection_mask, 18i64, 18i64) == 0u8
+}
+
+test "flood select selection brush and selection ops modify mask accurately" {
+    let m = Model.init(Document.empty_rgba(20u32, 20u32, 10u8, 10u8, 10u8, 255u8))
+    // Paint a bright patch at (10,10).
+    update(mut m, .SetBrushSize(6u32))
+    update(mut m, .SetBrushColor(240u8, 240u8, 240u8, 255u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+
+    // Flood select bright patch.
+    update(mut m, .SelectTool(.FloodSelect))
+    update(mut m, .SetFloodTolerance(20u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+    assert m.has_selection
+    assert SelectionMask.alpha_at(m.selection_mask, 10i64, 10i64) == 255u8
+    assert SelectionMask.alpha_at(m.selection_mask, 0i64, 0i64) == 0u8
+
+    // Invert selection swaps center and corner.
+    update(mut m, .InvertSelection)
+    assert SelectionMask.alpha_at(m.selection_mask, 0i64, 0i64) == 255u8
+    assert SelectionMask.alpha_at(m.selection_mask, 10i64, 10i64) == 0u8
+
+    // Grow, feather, outline, refine -> NewLayer.
+    update(mut m, .InvertSelection)
+    update(mut m, .GrowSelection(1u32))
+    update(mut m, .FeatherSelection(1u32))
+    update(mut m, .OpenRefineDialog)
+    assert Model.dialog(m) == DialogKind.RefineSelection
+    update(mut m, .SetRefineOutput(.NewLayer))
+    update(mut m, .ApplyRefineSelection)
+    assert m.document.layers.len() == 2u64
+    assert m.document.layers[1].name == "Refined Selection"
+}
+
+test "power duplicate aligns and repeats last move delta" {
+    let m = Model.init(Document.blank(100u32, 100u32))
+    update(mut m, .ScaleActiveLayer(20u32, 20u32))
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerMove(25i64, 15i64))
+    update(mut m, .PointerUp(25i64, 15i64))
+    assert m.document.layers[0].offset_x == 15i32
+    assert m.document.layers[0].offset_y == 5i32
+
+    update(mut m, .PowerDuplicate)
+    assert m.document.layers.len() == 2u64
+    assert m.document.layers[1].offset_x == 30i32
+    assert m.document.layers[1].offset_y == 10i32
+
+    update(mut m, .AlignActiveLayer(.CenterH))
+    assert m.document.layers[1].offset_x == 40i32
+    update(mut m, .ToggleMirrorView)
+    assert Model.mirror_view(m)
+    update(mut m, .ToggleSplitView)
+    assert Model.split_view(m)
+}
+
+
+test "marquee resize transforms selection mask and bounds together" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(5i64, 5i64))
+    update(mut m, .PointerUp(15i64, 15i64))
+    assert m.has_selection
+    assert m.selection.width == 10u32
+    assert SelectionMask.alpha_at(m.selection_mask, 18i64, 18i64) == 0u8
+
+    // Switch to Move tool, grab BottomRight handle and drag to (25, 25).
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .BeginTransform(.BottomRight, 15i64, 15i64))
+    update(mut m, .PointerMove(25i64, 25i64))
+    update(mut m, .PointerUp(25i64, 25i64))
+    assert m.selection.width == 20u32
+    assert m.selection.height == 20u32
+    assert SelectionMask.alpha_at(m.selection_mask, 20i64, 20i64) == 255u8
+}
+
+test "magic wand selects transparent background and colored strokes with percentage tolerance" {
+    let m = Model.init(Document.blank(20u32, 20u32))
+    update(mut m, .SetBrushSize(5u32))
+    update(mut m, .SetBrushColor(220u8, 40u8, 40u8, 255u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+
+    update(mut m, .SelectTool(.FloodSelect))
+    assert tool_name(.FloodSelect) == "Magic Wand"
+    update(mut m, .SetFloodTolerance(20u8))
+    // Click on transparent corner -> selects transparent background, NOT the red circle.
+    update(mut m, .PointerDown(0i64, 0i64))
+    update(mut m, .PointerUp(0i64, 0i64))
+    assert m.has_selection
+    assert SelectionMask.alpha_at(m.selection_mask, 0i64, 0i64) == 255u8
+    assert SelectionMask.alpha_at(m.selection_mask, 10i64, 10i64) == 0u8
+}
+
+
+test "marquee resize transforms selected pixels inside marquee and undoes cleanly" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    update(mut m, .SetBrushSize(5u32))
+    update(mut m, .SetBrushColor(220u8, 40u8, 50u8, 255u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(10i64, 10i64))
+
+    // Select a 10x10 marquee around (5..15, 5..15).
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(5i64, 5i64))
+    update(mut m, .PointerUp(15i64, 15i64))
+
+    // Switch to Move tool, grab BottomRight handle at (15,15) and double it to (25,25).
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .BeginTransform(.BottomRight, 15i64, 15i64))
+    update(mut m, .PointerMove(25i64, 25i64))
+    update(mut m, .PointerUp(25i64, 25i64))
+    // Center of doubled marquee is now (15,15) which should have the red painted pixel!
+    let (rr, _, _, ra) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    assert rr == 220u8 && ra == 255u8
+
+    // Undo restores original position.
+    update(mut m, .Undo)
+    let (_, _, _, ua) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    assert ua == 0u8
+}
+
+
+test "all three studio themes meet wcag 2.1 aa contrast ratio >= 4.5" {
+    let r_red: f64 = theme_wcag_min_contrast(.VampixRed)
+    let r_blue: f64 = theme_wcag_min_contrast(.StudioBlue)
+    let r_light: f64 = theme_wcag_min_contrast(.VampixLight)
+    assert r_red >= 4.5
+    assert r_blue >= 4.5
+    assert r_light >= 4.5
+}
+
+test "preferences state updates theme backdrop gamma handle size reduced motion and fg bg" {
+    let m = Model.init(Document.blank(16u32, 16u32))
+    assert Model.theme(m) == StudioTheme.VampixRed
+    update(mut m, .SetTheme(.StudioBlue))
+    assert Model.theme(m) == StudioTheme.StudioBlue
+    assert !Model.light_ui(m)
+    update(mut m, .SetTheme(.VampixLight))
+    assert Model.theme(m) == StudioTheme.VampixLight
+    assert Model.light_ui(m)
+
+    update(mut m, .SetBackdropGray(0u8))
+    assert Model.backdrop_gray(m) == 0u8
+    update(mut m, .SetUiGamma(110u8))
+    assert Model.ui_gamma(m) == 110u8
+    update(mut m, .SetHandleSize(.Large))
+    assert Model.handle_size(m) == HandleSize.Large
+    update(mut m, .ToggleReducedMotion)
+    assert Model.reduced_motion(m)
+
+    update(mut m, .SetBrushColor(200u8, 10u8, 20u8, 255u8))
+    update(mut m, .SwapFgBgColors)
+    let (fr, fg, fb, _) = Model.brush_color(m)
+    let (br, bg, bb, _) = Model.bg_color(m)
+    assert fr == 245u8 && fg == 245u8 && fb == 245u8
+    assert br == 200u8 && bg == 10u8 && bb == 20u8
+    update(mut m, .ResetFgBgColors)
+    let (rr, _, _, _) = Model.brush_color(m)
+    assert rr == 22u8
+}
+
+
+test "physical unit conversion skew layer and text tool rasterization work with undo" {
+    // 1200 px at 300 DPI = 4.00 in = 10.16 cm = 101.60 mm = 288.00 pt
+    assert format_in_unit(1200u32, 300u32, .In) == "4.00"
+    assert unit_hundredths_to_px(400i64, 300u32, .In) == 1200u32
+    assert format_in_unit(1200u32, 300u32, .Pt) == "288.00"
+
+    let m = Model.init(Document.blank(200u32, 120u32))
+    update(mut m, .SelectTool(.Text))
+    update(mut m, .SetBrushColor(230u8, 40u8, 60u8, 255u8))
+    update(mut m, .SetTextSize(32u32))
+    update(mut m, .ToggleTextBold)
+    update(mut m, .PointerDown(20i64, 30i64))
+    update(mut m, .PointerUp(20i64, 30i64))
+    update(mut m, .UpdateActiveText("HI"))
+    assert m.document.layers.len() == 2u64
+    assert m.document.layers[1].name == "Text: HI"
+    assert m.document.layers[1].offset_x == 20i32
+    assert m.document.layers[1].offset_y == 30i32
+
+    // Skew the text layer and verify width expands cleanly.
+    let w_before: u32 = m.document.layers[1].width
+    update(mut m, .SkewActiveLayer(15.0f32, 0.0f32))
+    assert m.document.layers[1].width > w_before
+
+    // Undo skew and undo text placement.
+    update(mut m, .Undo)
+    assert m.document.layers[1].width == w_before
+    update(mut m, .Undo)
+    assert m.document.layers.len() == 1u64
+}
+
+
+test "shape tool draws square circle and triangle layers with undo and tool order round-trips" {
+    let m = Model.init(Document.blank(60u32, 60u32))
+    update(mut m, .SelectTool(.Shape))
+    update(mut m, .SetBrushColor(40u8, 180u8, 220u8, 255u8))
+
+    let shapes: [BasicShape; 3] = [.Square, .Circle, .Triangle]
+    for sh in shapes {
+        update(mut m, .SetBasicShape(sh))
+        update(mut m, .PointerDown(10i64, 10i64))
+        update(mut m, .PointerMove(40i64, 40i64))
+        update(mut m, .PointerUp(40i64, 40i64))
+    }
+    assert m.document.layers.len() == 4u64
+    assert m.document.layers[1].name == "Shape: Square"
+    assert m.document.layers[2].name == "Shape: Circle"
+    assert m.document.layers[3].name == "Shape: Triangle"
+    let (cr, _, _, ca) = Document.sample_rgba(Model.document(m), 25u32, 30u32)
+    assert cr == 40u8 && ca == 255u8
+
+    update(mut m, .Undo)
+    assert m.document.layers.len() == 3u64
+
+    // Tool order encoding/decoding round-trip.
+    let order: Vec<Tool> = default_tool_order()
+    let encoded: Vec<u8> = encode_tool_order(order.view_of())
+    let decoded: Vec<Tool> = decode_tool_order(encoded.view_of())
+    assert decoded.len() == order.len()
+    assert decoded[0] == order[0]
+    assert decoded[decoded.len() - 1u64] == Tool.Shape
+}
+
+
+test "frame text reflows on resize scales font via detached handle and converts shapes to shape text" {
+    let m = Model.init(Document.blank(240u32, 160u32))
+    update(mut m, .SelectTool(.Text))
+    update(mut m, .SetBrushColor(240u8, 40u8, 60u8, 255u8))
+    update(mut m, .SetTextSize(18u32))
+
+    // Drag a rectangular Frame Text container from (10, 10) to (110, 70).
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerMove(110i64, 70i64))
+    update(mut m, .PointerUp(110i64, 70i64))
+    assert m.document.layers.len() == 2u64
+    let .Some(tf0) = m.document.layers[1].text_frame else { assert false; return }
+    assert tf0.box_w == 100u32
+    assert tf0.font_size == 18.0f32
+
+    // Live typography edits update the active TextFrame in place.
+    update(mut m, .UpdateActiveText("Hello Vampix Frame Text"))
+    update(mut m, .ToggleTextItalic)
+    update(mut m, .ToggleTextUnderline)
+    update(mut m, .SetTextVAlign(.Center))
+    update(mut m, .SetTextListStyle(.Bulleted))
+    update(mut m, .SetTextVarAxes(700u32, 110u32, 10i32))
+    let .Some(tf1) = m.document.layers[1].text_frame else { assert false; return }
+    assert tf1.italic && tf1.underline && tf1.v_align == .Center && tf1.list_style == .Bulleted
+    assert tf1.var_weight == 700u32 && tf1.var_width == 110u32 && tf1.var_slant == 10i32
+
+    // Resize via normal BottomRight handle -> reflows box width WITHOUT changing font_size.
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .BeginTransform(.BottomRight, 110i64, 70i64))
+    update(mut m, .PointerMove(210i64, 130i64))
+    update(mut m, .PointerUp(210i64, 130i64))
+    let .Some(tf2) = m.document.layers[1].text_frame else { assert false; return }
+    assert tf2.box_w > 180u32
+    assert tf2.font_size == 18.0f32
+
+    // Resize via detached ScaleText handle -> scales BOTH box and font_size proportionally.
+    let bx: i64 = m.document.layers[1].offset_x.to_i64() + m.document.layers[1].width.to_i64()
+    let by: i64 = m.document.layers[1].offset_y.to_i64() + m.document.layers[1].height.to_i64()
+    update(mut m, .BeginTransform(.ScaleText, bx, by))
+    update(mut m, .PointerMove(bx + 100i64, by + 60i64))
+    update(mut m, .PointerUp(bx + 100i64, by + 60i64))
+    let .Some(tf3) = m.document.layers[1].text_frame else { assert false; return }
+    assert tf3.font_size > 22.0f32
+
+    // Shape Text: draw a Circle shape, switch to Text tool, click inside it -> converts to Shape Text!
+    update(mut m, .SelectTool(.Shape))
+    update(mut m, .SetBasicShape(.Circle))
+    update(mut m, .PointerDown(20i64, 20i64))
+    update(mut m, .PointerMove(120i64, 120i64))
+    update(mut m, .PointerUp(120i64, 120i64))
+    assert m.document.layers.len() == 3u64
+    assert m.document.layers[2].name == "Shape: Circle"
+
+    update(mut m, .SelectTool(.Text))
+    update(mut m, .PointerDown(70i64, 70i64))
+    update(mut m, .PointerUp(70i64, 70i64))
+    assert m.document.layers.len() == 3u64
+    let .Some(stf) = m.document.layers[2].text_frame else { assert false; return }
+    assert stf.shape_clip == .Some(BasicShape.Circle)
+}
+
+
+test "copy and paste selection extracts only selected region at original offset" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    update(mut m, .SetBrushSize(5u32))
+    update(mut m, .SetBrushColor(220u8, 40u8, 80u8, 255u8))
+    update(mut m, .PointerDown(15i64, 15i64))
+    update(mut m, .PointerUp(15i64, 15i64))
+
+    // Select a 12x10 region around (10..22, 10..20) and copy its PNG bytes.
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(22i64, 20i64))
+    assert m.has_selection
+    let png: Vec<u8> = match Model.encode_selection_png_bytes(m) {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    update(mut m, .PasteImageBytesAt(png.clone(), 10i32, 10i32))
+    assert m.document.layers.len() == 2u64
+    assert m.document.layers[1].width == 12u32
+    assert m.document.layers[1].height == 10u32
+    assert m.document.layers[1].offset_x == 10i32
+    assert m.document.layers[1].offset_y == 10i32
+
+    // New from Paste creates a new tab sized exactly to the pasted cutout.
+    update(mut m, .NewTabFromImageBytes(png))
+    assert Model.tab_count(m) == 2u64
+    assert m.document.width == 12u32
+    assert m.document.height == 10u32
+}
+
+
+test "paint bucket gradient and cut selection respect marquee mask and undo cleanly" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    // Select (10..30, 10..30)
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerUp(30i64, 30i64))
+    assert m.has_selection
+
+    // Paint Bucket fills inside selection with red, leaving outside transparent.
+    update(mut m, .SelectTool(.FloodFill))
+    update(mut m, .SetBrushColor(220u8, 40u8, 50u8, 255u8))
+    update(mut m, .PointerDown(15i64, 15i64))
+    update(mut m, .PointerUp(15i64, 15i64))
+    let (fr, _, _, fa) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    let (_, _, _, oa) = Document.sample_rgba(Model.document(m), 2u32, 2u32)
+    assert fr == 220u8 && fa == 255u8
+    assert oa == 0u8
+
+    // Gradient fills FG (220,40,50) -> BG (245,245,245) horizontally across (10 -> 29).
+    update(mut m, .SelectTool(.Gradient))
+    update(mut m, .SetGradientKind(.Linear))
+    update(mut m, .PointerDown(10i64, 15i64))
+    update(mut m, .PointerMove(29i64, 15i64))
+    update(mut m, .PointerUp(29i64, 15i64))
+    let (_, lg, _, _) = Document.sample_rgba(Model.document(m), 10u32, 15u32)
+    let (_, rg, _, _) = Document.sample_rgba(Model.document(m), 29u32, 15u32)
+    assert lg < 60u8 && rg > 220u8
+
+    // CutSelection clears only pixels inside selection and undoes cleanly.
+    update(mut m, .CutSelection)
+    let (_, _, _, ca) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    assert ca == 0u8
+    update(mut m, .Undo)
+    let (_, _, _, ua) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
+    assert ua == 255u8
+}

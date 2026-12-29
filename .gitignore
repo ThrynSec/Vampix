@@ -1,0 +1,47 @@
+# Blood package cache and build outputs
+.blood/
+.cache/
+package.lock
+target/
+dist/
+blood-publish-*/
+.k2-plan.blood-tmp-*/
+vampix-blood-*/
+vampix-blood-db-*/
+vampix-cache-*/
+vampix-resume-*/
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.o
+*.a
+*.lib
+*.exp
+
+# Local toolchain, reference sources, diagnostics, and test state
+.tools/
+*.log
+*.tmp
+*.temp
+core
+core.*
+vgcore.*
+
+# Local design/reference assets (approved production assets belong in assets/)
+reference/
+design/
+*.psd
+*.afphoto
+*.afdesign
+
+# Editor/OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+blood/cache/*
