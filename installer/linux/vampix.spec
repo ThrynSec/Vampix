@@ -1,7 +1,9 @@
 %global debug_package %{nil}
+%global __provides_exclude_from ^/usr/lib/vampix/.*\.so$
+%global __requires_exclude ^libwgpu_native\.so.*$
 
 Name:           vampix
-Version:        0.4.1
+Version:        0.4.4
 Release:        1%{?dist}
 Summary:        Native photo editor and digital illustration studio written in Blood
 
@@ -25,6 +27,7 @@ mkdir -p %{buildroot}/usr/share/mime/packages
 mkdir -p %{buildroot}/usr/share/licenses/%{name}
 
 install -m 0755 %{_sourcedir}/vampix %{buildroot}/usr/lib/vampix/vampix
+install -m 0755 %{_sourcedir}/libwgpu_native.so %{buildroot}/usr/lib/vampix/libwgpu_native.so
 install -m 0644 %{_sourcedir}/vampix-logo.png %{buildroot}/usr/lib/vampix/assets/vampix-logo.png
 install -m 0644 %{_sourcedir}/vampix-logo-blue.png %{buildroot}/usr/lib/vampix/assets/vampix-logo-blue.png
 install -m 0644 %{_sourcedir}/vampix-logo-256.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/vampix.png
@@ -34,6 +37,7 @@ install -m 0644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/licenses/%{name}/LI
 
 cat > %{buildroot}/usr/bin/vampix << 'EOF'
 #!/bin/sh
+export LD_LIBRARY_PATH="/usr/lib/vampix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cd /usr/lib/vampix && exec /usr/lib/vampix/vampix "$@"
 EOF
 chmod 0755 %{buildroot}/usr/bin/vampix
@@ -53,6 +57,7 @@ fi
 %license /usr/share/licenses/%{name}/LICENSE
 /usr/bin/vampix
 /usr/lib/vampix/vampix
+/usr/lib/vampix/libwgpu_native.so
 /usr/lib/vampix/assets/vampix-logo.png
 /usr/lib/vampix/assets/vampix-logo-blue.png
 /usr/share/applications/vampix.desktop

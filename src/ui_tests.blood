@@ -26,6 +26,8 @@ priv fn make_test_shell(w: u32, h: u32) -> Shell {
         shown_rev: 0u64,
         shown_w: w,
         shown_h: h,
+        cached_hist: HistogramData { r: [0u32; 64], g: [0u32; 64], b: [0u32; 64], luma: [0u32; 64], peak: 1u32 },
+        cached_hist_rev: 0u64,
         pending_io: .None,
         hover_active: false,
         hover_x: 0.0f32,

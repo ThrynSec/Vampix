@@ -323,6 +323,8 @@ struct Shell {
     shown_rev: u64,
     shown_w: u32,
     shown_h: u32,
+    cached_hist: HistogramData,
+    cached_hist_rev: u64,
     pending_io: PendingIo,
     hover_active: bool,
     hover_x: f32,
@@ -1146,7 +1148,7 @@ fn sync_image(mut sh: ui.Window, mut app: Shell) -> bool needs { ui.WindowHost }
         apply_selection_overlay(app.model.selection_mask, mut prev_sel, w, h)
     }
     if app.use_external {
-        if app.model.zoom <= 0.5f32 && w >= 1024u32 && h >= 1024u32 {
+        if !app.model.drag_active && app.model.zoom <= 0.5f32 && w >= 1024u32 && h >= 1024u32 {
             let (mw, mh, mip) = downsample_rgba_2x(app.preview.view_of(), w, h)
             let _ = sh.upload_external(CANVAS_EXT_SLOT, mip.view_of(), mw.to_u64(), mh.to_u64(), ui.PixelOrder.Rgba8)
         } else {
@@ -1216,12 +1218,32 @@ priv fn save_custom_brushes_prefs(brushes: [CustomBrush]) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.write(".vampix-brushes.vbr", bytes)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+priv fn brush_filename_stem(path: str, fallback: str) -> str {
+    let pb: Vec<u8> = std.bytes.of_str(path)
+    if pb.len() == 0u64 { return fallback.clone() }
+    let start: u64 = 0u64
+    for i in 0u64..pb.len() {
+        if pb[i] == '/' || pb[i] == '\\' { start = i + 1u64 }
+    }
+    let end: u64 = pb.len()
+    for i in start..pb.len() {
+        if pb[i] == '.' { end = i }
+    }
+    if end <= start { return fallback.clone() }
+    let out: Vec<u8> = Vec.with_capacity_u8(end - start)
+    for i in start..end { out.push(pb[i]) }
+    match try std.text.from_utf8(out) {
+        .Ok(s) => if s == "" { fallback.clone() } else { s },
+        .Err(_) => fallback.clone(),
+    }
+}
+
 priv fn import_brush_file(mut app: Shell) needs { std.sys.Fs, ui.desktop.Host } {
     let chosen = try {
         ui.desktop.open_files(ui.desktop.OpenFileOptions {
-            title: .Some("Import custom brush image"),
+            title: .Some("Import brush pack or image (ABR, GBR, GIH, VBR, KPP, PNG...)"),
             prompt: .Some("Import"),
-            allowed_extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "qoi", "ppm"],
+            allowed_extensions: ["abr", "gbr", "gih", "vbr", "kpp", "png", "jpg", "jpeg", "webp", "bmp", "gif", "qoi", "ppm"],
         })?
     } catch {
         ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
@@ -1236,7 +1258,8 @@ priv fn import_brush_file(mut app: Shell) needs { std.sys.Fs, ui.desktop.Host } 
             let raw = try { std.sys.Fs.read(path)? } catch {
                 std.sys.IoError { .. } => { app.model.status = "Could not read brush file"; return },
             }
-            let bname: str = "Brush ${Model.custom_brush_count(app.model) + 1u64}"
+            let fallback: str = "Brush ${Model.custom_brush_count(app.model) + 1u64}"
+            let bname: str = brush_filename_stem(path, fallback)
             update(mut app.model, .ImportCustomBrushBytes(bname, move raw))
             app.brushes_dirty = true
         },
@@ -1306,6 +1329,8 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         shown_rev: rev,
         shown_w: w,
         shown_h: h,
+        cached_hist: HistogramData { r: [0u32; 64], g: [0u32; 64], b: [0u32; 64], luma: [0u32; 64], peak: 1u32 },
+        cached_hist_rev: 0u64,
         pending_io: .None,
         hover_active: false,
         hover_x: 0.0f32,
@@ -2140,10 +2165,11 @@ fn draw_canvas(app: Shell, mut v: ui.View<Action>, pal: StudioPalette) {
                                 .Cancel => .Some(.PointerCancel),
                             }
                         })
+                        let dragging_now: bool = app.model.drag_active
                         v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
                             match ev.kind {
                                 .Mods => .Send(.ModifiersChanged(ev.mods.shift, ev.mods.ctrl)),
-                                .Move => .Send(.CanvasHover(ev.x - STAGE_PAD, ev.y - STAGE_PAD, ev.mods.shift, ev.mods.ctrl)),
+                                .Move => if dragging_now { .Pass } else { .Send(.CanvasHover(ev.x - STAGE_PAD, ev.y - STAGE_PAD, ev.mods.shift, ev.mods.ctrl)) },
                                 .Leave => .Send(.CanvasLeave),
                                 _ => .Pass,
                             }
@@ -2611,7 +2637,7 @@ fn draw_studio_dock(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, 
                 draw_swatch(mut v, "color-purple", 156u8, 84u8, 228u8, r == 156u8 && g == 84u8 && b == 228u8, pal)
             }
         } else if app.top_studio_tab == 1u8 {
-            let hist: HistogramData = compute_histogram(app.composite.view_of(), app.shown_w, app.shown_h)
+            let hist: HistogramData = app.cached_hist
             v.col("hist-card", ui.Box {
                 w: .Fill, h: .Hug, gap: 4.0,
                 style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 6.0) }),
@@ -5036,17 +5062,38 @@ priv fn poll_vampix_inputs(
     if w.quit { return (false, false) }
     let n = sh.poll_window(wait_ms, mut ev, mut w, text)
     let mods_recomputed: bool = false
+    let canvas_stage_id = ui.key("root")
+        .child("workspace")
+        .child("main-zones")
+        .child("viewport")
+        .child("canvas-well")
+        .child("canvas-scroll")
+        .child("canvas-center")
+        .child("canvas-stage")
     for i: u64 in 0u64..n {
         let k: u32 = ev[i].kind
+        // Coalesce consecutive EV_MOVE events whenever we are NOT in a freehand stroke tool
+        // that needs every intermediate mouse sample (massive speedup for Move/Resize/Rotate/Hover/Sliders/Wheel).
+        if k == ui.engine.EV_MOVE && i + 1u64 < n && ev[i + 1u64].kind == ui.engine.EV_MOVE {
+            let needs_all_samples: bool = app.model.drag_active && match app.model.tool {
+                .Brush | .Eraser | .Smudge | .BlurBrush | .DodgeBurn | .Clone | .Healing | .SelectionBrush | .Lasso | .LassoFill | .LassoEraser | .CopyPen => true,
+                _ => false,
+            }
+            if !needs_all_samples { continue }
+        }
         if ev[i].t_ns > 0u64 {
             app.last_event_ns = ev[i].t_ns
         }
         if k == ui.engine.EV_MOVE || k == ui.engine.EV_DOWN || k == ui.engine.EV_UP || k == ui.engine.EV_KEY || k == ui.engine.EV_KEY_UP || k == ui.engine.EV_MODS {
             let mods = ui.engine.mac_mods(ev[i].mods)
             let ctrl_down: bool = mods.cmd || mods.ctrl
-            let rev_before: u64 = Model.revision(app.model)
-            update(mut app.model, .SetModifiers(mods.shift, ctrl_down))
-            if Model.revision(app.model) != rev_before || k == ui.engine.EV_MODS {
+            if mods.shift != app.model.mod_shift || ctrl_down != app.model.mod_ctrl {
+                let rev_before: u64 = Model.revision(app.model)
+                update(mut app.model, .SetModifiers(mods.shift, ctrl_down))
+                if Model.revision(app.model) != rev_before || k == ui.engine.EV_MODS {
+                    mods_recomputed = true
+                }
+            } else if k == ui.engine.EV_MODS {
                 mods_recomputed = true
             }
             // Temporary Spacebar Hand pan while Space (code 32) is held outside modals/text fields.
@@ -5061,6 +5108,30 @@ priv fn poll_vampix_inputs(
                     if ev[i].t_ns > 0u64 {
                         app.brush_input_ns = ev[i].t_ns
                         app.brush_lag_pending = true
+                    }
+                }
+            }
+            // Zero-UI-rebuild fast path for continuous canvas painting drags:
+            // bypasses per-sample RouteDriver -> draw_workspace rebuilds so 1000Hz mice/styluses
+            // batch all stroke segments and present once per frame.
+            if k == ui.engine.EV_MOVE && app.model.drag_active && no_modal {
+                let fast_paint: bool = match app.model.tool {
+                    .Brush | .Eraser | .Smudge | .BlurBrush | .DodgeBurn | .Clone | .Healing | .SelectionBrush => true,
+                    _ => false,
+                }
+                if fast_paint {
+                    if w.rect_of(canvas_stage_id) is .Some(sr) {
+                        let sx: f32 = (ev[i].a.to_f32() / 16.0f32) - sr.x
+                        let sy: f32 = (ev[i].b.to_f32() / 16.0f32) - sr.y
+                        let zoom: f32 = app.model.zoom
+                        let px: i64 = if zoom > 0.0f32 { ((sx - STAGE_PAD) / zoom).to_i64() } else { 0i64 }
+                        let py: i64 = if zoom > 0.0f32 { ((sy - STAGE_PAD) / zoom).to_i64() } else { 0i64 }
+                        app.hover_active = true
+                        app.hover_x = sx - STAGE_PAD
+                        app.hover_y = sy - STAGE_PAD
+                        apply(mut app.model, .PointerMove(px, py))
+                        mods_recomputed = true
+                        continue
                     }
                 }
             }
@@ -5172,6 +5243,11 @@ fn run_app() -> u8 needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
             let io_ran: bool = flush_pending_io(mut app)
             let rev_before_sync: u64 = app.shown_rev
             let size_changed: bool = sync_image(mut sh, mut app)
+            if app.top_studio_tab == 1u8 && !app.model.drag_active && app.shown_rev != app.cached_hist_rev {
+                app.cached_hist = compute_histogram(app.composite.view_of(), app.shown_w, app.shown_h)
+                app.cached_hist_rev = app.shown_rev
+                w.invalidate()
+            }
             if io_ran || size_changed || mods_changed || app.shown_rev != rev_before_sync {
                 w.invalidate()
             }

@@ -1583,3 +1583,56 @@ test "milestone 11 tile diff copy on write delta and mipmap lod downsampling" {
     let (mw, mh, mip) = downsample_rgba_2x(recon.view_of(), w, h)
     assert mw == 128u32 && mh == 128u32 && mip.len() == 128u64 * 128u64 * 4u64
 }
+
+
+test "import abr v6 packbits and gimp gbr brushes into model" {
+    // 1. Synthetic Photoshop ABR v6.2 with 1 PackBits-compressed 4x4 brush in 8BIM/samp
+    let abr: Vec<u8> = []
+    // Header: version=6, subversion=2
+    abr.push(0u8); abr.push(6u8); abr.push(0u8); abr.push(2u8)
+    // 8BIM samp section
+    abr.push('8'); abr.push('B'); abr.push('I'); abr.push('M')
+    abr.push('s'); abr.push('a'); abr.push('m'); abr.push('p')
+    // Entry payload: 1 (id_len=0) + 264 (v6.2 pad) + 19 (bounds+depth+comp) + 8 (4x u16 row counts) + 8 (4x 2-byte PackBits runs) = 300 bytes
+    let entry_len: u32 = 300u32
+    let sec_len: u32 = 4u32 + entry_len
+    abr.push(0u8); abr.push(0u8); abr.push(((sec_len >> 8u32) & 255u32).to_u8()); abr.push((sec_len & 255u32).to_u8())
+    abr.push(0u8); abr.push(0u8); abr.push(((entry_len >> 8u32) & 255u32).to_u8()); abr.push((entry_len & 255u32).to_u8())
+    abr.push(0u8) // Pascal string len = 0
+    for _ in 0u64..264u64 { abr.push(0u8) }
+    // Bounds: top=0, left=0, bottom=4, right=4
+    abr.push(0u8); abr.push(0u8); abr.push(0u8); abr.push(0u8)
+    abr.push(0u8); abr.push(0u8); abr.push(0u8); abr.push(0u8)
+    abr.push(0u8); abr.push(0u8); abr.push(0u8); abr.push(4u8)
+    abr.push(0u8); abr.push(0u8); abr.push(0u8); abr.push(4u8)
+    // depth=8, comp=1 (PackBits)
+    abr.push(0u8); abr.push(8u8); abr.push(1u8)
+    // 4 row byte counts = 2 each
+    for _ in 0u64..4u64 { abr.push(0u8); abr.push(2u8) }
+    // 4 PackBits rows: ctrl = 253 (-3 -> repeat 4 times), val = 240
+    for _ in 0u64..4u64 { abr.push(253u8); abr.push(240u8) }
+
+    let m = Model.init(Document.blank(64u32, 64u32))
+    update(mut m, .ImportCustomBrushBytes("CloudPack", move abr))
+    assert Model.custom_brush_count(m) == 1u64
+    assert m.custom_brushes[0u64].width == 4u32 && m.custom_brushes[0u64].height == 4u32
+
+    // 2. Synthetic GIMP .gbr v2 grayscale brush (4x4)
+    let gbr: Vec<u8> = []
+    // header_size = 33 (28 + "Star\0")
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(33u8)
+    // version = 2, w = 4, h = 4, bpp = 1
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(2u8)
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(4u8)
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(4u8)
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(1u8)
+    gbr.push('G'); gbr.push('I'); gbr.push('M'); gbr.push('P')
+    // spacing = 20
+    gbr.push(0u8); gbr.push(0u8); gbr.push(0u8); gbr.push(20u8)
+    gbr.push('S'); gbr.push('t'); gbr.push('a'); gbr.push('r'); gbr.push(0u8)
+    for _ in 0u64..16u64 { gbr.push(220u8) }
+
+    update(mut m, .ImportCustomBrushBytes("Fallback", move gbr))
+    assert Model.custom_brush_count(m) == 2u64
+    assert m.custom_brushes[1u64].name == "Star"
+}

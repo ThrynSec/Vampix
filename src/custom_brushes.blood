@@ -131,13 +131,458 @@ pub fn create_brush_from_layer(name: str, layer: Layer, sel_mask: SelectionMask,
     create_brush_from_rgba(name, crop_rgba.view_of(), b.width, b.height)
 }
 
-/// Decodes a PNG/JPEG/WebP/BMP/QOI/PPM image file into a CustomBrush tip.
+/// Converts a grayscale alpha mask into a normalized CustomBrush tip (max 128x128).
+pub fn create_brush_from_alpha(name: str, raw_a: [u8], w: u32, h: u32, spacing: f32) -> Option<CustomBrush> {
+    if w == 0u32 || h == 0u32 || raw_a.len() < w.to_u64() * h.to_u64() { return .None }
+    let min_x: u32 = w; let max_x: u32 = 0u32
+    let min_y: u32 = h; let max_y: u32 = 0u32
+    let peak: u8 = 0u8
+    for y in 0u32..h {
+        let row: u64 = y.to_u64() * w.to_u64()
+        for x in 0u32..w {
+            let a_val: u8 = raw_a[row + x.to_u64()]
+            if a_val > 6u8 {
+                if x < min_x { min_x = x }
+                if x > max_x { max_x = x }
+                if y < min_y { min_y = y }
+                if y > max_y { max_y = y }
+                if a_val > peak { peak = a_val }
+            }
+        }
+    }
+    if peak == 0u8 || min_x > max_x || min_y > max_y { return .None }
+
+    let bw: u32 = max_x - min_x + 1u32
+    let bh: u32 = max_y - min_y + 1u32
+    let max_dim: u32 = 128u32
+    let (tw, th) = if bw <= max_dim && bh <= max_dim {
+        (bw, bh)
+    } else if bw >= bh {
+        let nh: u32 = (bh.to_u64() * max_dim.to_u64() / bw.to_u64()).to_u32()
+        (max_dim, if nh < 1u32 { 1u32 } else { nh })
+    } else {
+        let nw: u32 = (bw.to_u64() * max_dim.to_u64() / bh.to_u64()).to_u32()
+        (if nw < 1u32 { 1u32 } else { nw }, max_dim)
+    }
+
+    let out: Vec<u8> = Vec.filled(tw.to_u64() * th.to_u64(), 0u8)
+    let peak_u32: u32 = peak.to_u32()
+    for dy in 0u32..th {
+        let sy0: u32 = min_y + (dy.to_u64() * bh.to_u64() / th.to_u64()).to_u32()
+        let sy1_raw: u32 = min_y + ((dy + 1u32).to_u64() * bh.to_u64() / th.to_u64()).to_u32()
+        let sy1: u32 = if sy1_raw <= sy0 { sy0 + 1u32 } else if sy1_raw > h { h } else { sy1_raw }
+        let sy0_c: u32 = if sy0 >= h { h - 1u32 } else { sy0 }
+        for dx in 0u32..tw {
+            let sx0: u32 = min_x + (dx.to_u64() * bw.to_u64() / tw.to_u64()).to_u32()
+            let sx1_raw: u32 = min_x + ((dx + 1u32).to_u64() * bw.to_u64() / tw.to_u64()).to_u32()
+            let sx1: u32 = if sx1_raw <= sx0 { sx0 + 1u32 } else if sx1_raw > w { w } else { sx1_raw }
+            let sx0_c: u32 = if sx0 >= w { w - 1u32 } else { sx0 }
+            let sum: u64 = 0u64
+            let cnt: u64 = 0u64
+            for yy in sy0_c..sy1 {
+                let r_off: u64 = yy.to_u64() * w.to_u64()
+                for xx in sx0_c..sx1 {
+                    sum += raw_a[r_off + xx.to_u64()].to_u64()
+                    cnt += 1u64
+                }
+            }
+            let avg: u32 = if cnt > 0u64 { (sum / cnt).to_u32() } else { 0u32 }
+            let norm: u32 = (avg * 255u32 + peak_u32 / 2u32) / peak_u32
+            out[dy.to_u64() * tw.to_u64() + dx.to_u64()] = if norm > 255u32 { 255u8 } else { norm.to_u8() }
+        }
+    }
+
+    let sp: f32 = if spacing < 0.05f32 { 0.05f32 } else if spacing > 2.0f32 { 2.0f32 } else { spacing }
+    .Some(CustomBrush {
+        name: name.clone(),
+        width: tw,
+        height: th,
+        alpha: out,
+        spacing: sp,
+        scatter: 0.0f32,
+    })
+}
+
+/// Decodes a PNG/JPEG/WebP/BMP/QOI/PPM/KPP image file into a CustomBrush tip.
 pub fn create_brush_from_image_bytes(name: str, bytes: [u8]) -> Option<CustomBrush> {
     let decoded = match try image.decode(bytes, image.Caps.default()) {
         .Ok(img) => img,
         .Err(_) => { return .None },
     }
     create_brush_from_rgba(name, decoded.pixels.view_of(), decoded.w, decoded.h)
+}
+
+priv fn cb_read_u16_be(bytes: [u8], pos: u64) -> u16 {
+    if pos + 2u64 > bytes.len() { return 0u16 }
+    ((bytes[pos].to_u32() << 8u32) | bytes[pos + 1u64].to_u32()).to_u16()
+}
+
+priv fn cb_read_u32_be(bytes: [u8], pos: u64) -> u32 {
+    if pos + 4u64 > bytes.len() { return 0u32 }
+    (bytes[pos].to_u32() << 24u32)
+        | (bytes[pos + 1u64].to_u32() << 16u32)
+        | (bytes[pos + 2u64].to_u32() << 8u32)
+        | bytes[pos + 3u64].to_u32()
+}
+
+priv fn cb_read_i32_be(bytes: [u8], pos: u64) -> i32 {
+    let u: u32 = cb_read_u32_be(bytes, pos)
+    if u >= 2147483648u32 {
+        (u.to_i64() - 4294967296i64).to_i32()
+    } else {
+        u.to_i64().to_i32()
+    }
+}
+
+priv fn cb_ascii_tag(bytes: [u8], pos: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    pos + 4u64 <= bytes.len()
+        && bytes[pos] == a
+        && bytes[pos + 1u64] == b
+        && bytes[pos + 2u64] == c
+        && bytes[pos + 3u64] == d
+}
+
+/// Decodes one Macintosh PackBits RLE scanline from `bytes[start..limit]` into `dst[row_off..row_off + row_bytes]`.
+priv fn decode_packbits_row(bytes: [u8], start: u64, limit: u64, mut dst: [u8], row_off: u64, row_bytes: u64) -> u64 {
+    let src: u64 = start
+    let written: u64 = 0u64
+    let end: u64 = if limit > bytes.len() { bytes.len() } else { limit }
+    while src < end && written < row_bytes {
+        let ctrl: u8 = bytes[src]
+        src += 1u64
+        if ctrl <= 127u8 {
+            let count: u64 = ctrl.to_u64() + 1u64
+            for _ in 0u64..count {
+                if src >= end { break }
+                let b: u8 = bytes[src]
+                src += 1u64
+                if written < row_bytes && row_off + written < dst.len() {
+                    dst[row_off + written] = b
+                }
+                written += 1u64
+            }
+        } else if ctrl >= 129u8 {
+            if src >= end { break }
+            let val: u8 = bytes[src]
+            src += 1u64
+            let count: u64 = 257u64 - ctrl.to_u64()
+            for _ in 0u64..count {
+                if written < row_bytes && row_off + written < dst.len() {
+                    dst[row_off + written] = val
+                }
+                written += 1u64
+            }
+        }
+    }
+    src
+}
+
+/// Decodes an uncompressed or PackBits-compressed Photoshop ABR bitmap (1-bit, 8-bit, or 16-bit)
+/// at `data_pos..entry_end` into an 8-bit alpha mask of size `w x h`.
+priv fn decode_abr_bitmap(
+    bytes: [u8],
+    data_pos: u64,
+    entry_end: u64,
+    w: u32,
+    h: u32,
+    depth: u16,
+    comp: u8,
+) -> Option<Vec<u8>> {
+    if w == 0u32 || h == 0u32 || w > 8192u32 || h > 8192u32 { return .None }
+    let w64: u64 = w.to_u64()
+    let h64: u64 = h.to_u64()
+    if w64 * h64 > 16777216u64 { return .None }
+    let row_bytes: u64 = match depth {
+        1u16 => (w64 + 7u64) / 8u64,
+        8u16 => w64,
+        16u16 => w64 * 2u64,
+        _ => { return .None },
+    }
+    let raw: Vec<u8> = Vec.filled(h64 * row_bytes, 0u8)
+    if comp == 0u8 {
+        let total: u64 = h64 * row_bytes
+        if data_pos + total > entry_end { return .None }
+        for i in 0u64..total {
+            raw[i] = bytes[data_pos + i]
+        }
+    } else if comp == 1u8 {
+        let counts_bytes: u64 = h64 * 2u64
+        if data_pos + counts_bytes > entry_end { return .None }
+        let rle_pos: u64 = data_pos + counts_bytes
+        for y in 0u64..h64 {
+            let rlen: u64 = cb_read_u16_be(bytes, data_pos + y * 2u64).to_u64()
+            let r_end: u64 = if rle_pos + rlen <= entry_end { rle_pos + rlen } else { entry_end }
+            let raw_s = raw.slice_mut(0u64, raw.len())
+            let _ = decode_packbits_row(bytes, rle_pos, r_end, mut raw_s, y * row_bytes, row_bytes)
+            rle_pos = r_end
+        }
+    } else {
+        return .None
+    }
+
+    if depth == 8u16 {
+        return .Some(raw)
+    }
+    let alpha: Vec<u8> = Vec.filled(w64 * h64, 0u8)
+    if depth == 16u16 {
+        for i in 0u64..(w64 * h64) {
+            alpha[i] = raw[i * 2u64]
+        }
+    } else {
+        for y in 0u64..h64 {
+            for x in 0u64..w64 {
+                let b: u8 = raw[y * row_bytes + (x >> 3u64)]
+                let bit: u8 = (b >> (7u64 - (x & 7u64)).to_u8()) & 1u8
+                alpha[y * w64 + x] = if bit != 0u8 { 255u8 } else { 0u8 }
+            }
+        }
+    }
+    .Some(alpha)
+}
+
+/// Validates and decodes a single ABR v6..v10 `samp` brush entry given a candidate header offset `hdr_pos`.
+priv fn try_decode_abr_v6_at(bytes: [u8], hdr_pos: u64, entry_end: u64, name: str) -> Option<CustomBrush> {
+    if hdr_pos + 19u64 > entry_end { return .None }
+    let top: i32 = cb_read_i32_be(bytes, hdr_pos)
+    let left: i32 = cb_read_i32_be(bytes, hdr_pos + 4u64)
+    let bottom: i32 = cb_read_i32_be(bytes, hdr_pos + 8u64)
+    let right: i32 = cb_read_i32_be(bytes, hdr_pos + 12u64)
+    let depth: u16 = cb_read_u16_be(bytes, hdr_pos + 16u64)
+    let comp: u8 = bytes[hdr_pos + 18u64]
+    if bottom <= top || right <= left { return .None }
+    let w_i64: i64 = right.to_i64() - left.to_i64()
+    let h_i64: i64 = bottom.to_i64() - top.to_i64()
+    if w_i64 <= 0i64 || h_i64 <= 0i64 || w_i64 > 8192i64 || h_i64 > 8192i64 { return .None }
+    if depth != 8u16 && depth != 16u16 && depth != 1u16 { return .None }
+    if comp != 0u8 && comp != 1u8 { return .None }
+    let w: u32 = w_i64.to_u32()
+    let h: u32 = h_i64.to_u32()
+    if decode_abr_bitmap(bytes, hdr_pos + 19u64, entry_end, w, h, depth, comp) is .Some(alpha) {
+        return create_brush_from_alpha(name, alpha.view_of(), w, h, 0.25f32)
+    }
+    .None
+}
+
+/// Decodes Adobe Photoshop / Affinity Photo `.abr` brush files (v1, v2, and v6..v10 `8BIM`/`samp`).
+pub fn decode_abr_brushes(base_name: str, bytes: [u8]) -> Vec<CustomBrush> {
+    let out: Vec<CustomBrush> = []
+    if bytes.len() < 8u64 { return out }
+    let version: u16 = cb_read_u16_be(bytes, 0u64)
+    let subversion: u16 = cb_read_u16_be(bytes, 2u64)
+    let max_brushes: u64 = 64u64
+
+    // Modern ABR v6..v10: 8BIM tagged sections (`samp`, `patt`, `desc`)
+    if version >= 6u16 && version <= 10u16 && cb_ascii_tag(bytes, 4u64, '8', 'B', 'I', 'M') {
+        let pos: u64 = 4u64
+        while pos + 12u64 <= bytes.len() && out.len() < max_brushes {
+            if !cb_ascii_tag(bytes, pos, '8', 'B', 'I', 'M') { break }
+            let is_samp: bool = cb_ascii_tag(bytes, pos + 4u64, 's', 'a', 'm', 'p')
+            let sec_len: u64 = cb_read_u32_be(bytes, pos + 8u64).to_u64()
+            let sec_start: u64 = pos + 12u64
+            let sec_end: u64 = if sec_start + sec_len <= bytes.len() { sec_start + sec_len } else { bytes.len() }
+            if is_samp {
+                let p: u64 = sec_start
+                while p + 4u64 <= sec_end && out.len() < max_brushes {
+                    let bsize: u64 = cb_read_u32_be(bytes, p).to_u64()
+                    let entry_start: u64 = p + 4u64
+                    if bsize == 0u64 || entry_start + bsize > sec_end { break }
+                    let entry_end: u64 = entry_start + bsize
+                    let id_len: u64 = bytes[entry_start].to_u64()
+                    let after_id: u64 = entry_start + 1u64 + id_len
+                    let bname: str = "${base_name} ${out.len() + 1u64}"
+                    // Try canonical ABR v6.1 / v6.2 header offsets, then resilient fallbacks.
+                    let primary_off: u64 = if subversion == 2u16 { after_id + 264u64 } else { after_id + 10u64 }
+                    let decoded: Option<CustomBrush> = try_decode_abr_v6_at(bytes, primary_off, entry_end, bname)
+                    let decoded2: Option<CustomBrush> = match decoded {
+                        .Some(cb) => .Some(cb),
+                        .None => {
+                            let alt_off: u64 = if subversion == 2u16 { entry_start + 301u64 } else { entry_start + 47u64 }
+                            match try_decode_abr_v6_at(bytes, alt_off, entry_end, bname) {
+                                .Some(cb) => .Some(cb),
+                                .None => match try_decode_abr_v6_at(bytes, after_id, entry_end, bname) {
+                                    .Some(cb) => .Some(cb),
+                                    .None => try_decode_abr_v6_at(bytes, after_id + 264u64, entry_end, bname),
+                                },
+                            }
+                        },
+                    }
+                    if decoded2 is .Some(cb) { out.push(cb) }
+                    let padded: u64 = (bsize + 3u64) & (0u64 - 4u64)
+                    p = entry_start + padded
+                }
+            }
+            let sec_padded: u64 = (sec_len + 3u64) & (0u64 - 4u64)
+            pos = sec_start + sec_padded
+        }
+        return out
+    }
+
+    // Legacy ABR v1 & v2
+    if version == 1u16 || version == 2u16 {
+        let count: u64 = subversion.to_u64()
+        let pos: u64 = 4u64
+        for _ in 0u64..count {
+            if pos + 6u64 > bytes.len() || out.len() >= max_brushes { break }
+            let btype: u16 = cb_read_u16_be(bytes, pos)
+            let bsize: u64 = cb_read_u32_be(bytes, pos + 2u64).to_u64()
+            let entry_start: u64 = pos + 6u64
+            let entry_end: u64 = if entry_start + bsize <= bytes.len() { entry_start + bsize } else { bytes.len() }
+            if btype == 2u16 && bsize > 20u64 {
+                let p: u64 = entry_start + 4u64 // misc
+                let sp_u16: u16 = cb_read_u16_be(bytes, p)
+                p += 2u64
+                let bname: str = "${base_name} ${out.len() + 1u64}"
+                if version == 2u16 && p + 4u64 <= entry_end {
+                    let chars: u64 = cb_read_u32_be(bytes, p).to_u64()
+                    p += 4u64
+                    if chars > 0u64 && chars <= 256u64 && p + chars * 2u64 <= entry_end {
+                        let ascii: Vec<u8> = []
+                        for ci in 0u64..chars {
+                            let hi: u8 = bytes[p + ci * 2u64]
+                            let lo: u8 = bytes[p + ci * 2u64 + 1u64]
+                            if hi == 0u8 && lo >= 32u8 && lo <= 126u8 { ascii.push(lo) }
+                        }
+                        if ascii.len() > 0u64 {
+                            match try std.text.from_utf8(ascii) {
+                                .Ok(s) => { bname = s },
+                                .Err(_) => {},
+                            }
+                        }
+                    }
+                    p += chars * 2u64
+                }
+                p += 9u64 // 1 byte antialias + 8 bytes short bounds
+                if p + 19u64 <= entry_end {
+                    let top: i32 = cb_read_i32_be(bytes, p)
+                    let left: i32 = cb_read_i32_be(bytes, p + 4u64)
+                    let bottom: i32 = cb_read_i32_be(bytes, p + 8u64)
+                    let right: i32 = cb_read_i32_be(bytes, p + 12u64)
+                    let depth: u16 = cb_read_u16_be(bytes, p + 16u64)
+                    let comp: u8 = bytes[p + 18u64]
+                    if bottom > top && right > left {
+                        let w: u32 = (right.to_i64() - left.to_i64()).to_u32()
+                        let h: u32 = (bottom.to_i64() - top.to_i64()).to_u32()
+                        let sp: f32 = if sp_u16 > 0u16 { sp_u16.to_u32().to_f32() * 0.01f32 } else { 0.25f32 }
+                        if decode_abr_bitmap(bytes, p + 19u64, entry_end, w, h, depth, comp) is .Some(alpha) {
+                            if create_brush_from_alpha(bname, alpha.view_of(), w, h, sp) is .Some(cb) {
+                                out.push(cb)
+                            }
+                        }
+                    }
+                }
+            }
+            pos = entry_end
+        }
+    }
+    out
+}
+
+/// Decodes a GIMP `.gbr` brush (v1 or v2, 1-byte grayscale or 4-byte RGBA) starting at `offset`.
+/// Returns `(Option<CustomBrush>, next_offset)`.
+priv fn decode_gbr_at(base_name: str, bytes: [u8], offset: u64) -> (Option<CustomBrush>, u64) {
+    if offset + 24u64 > bytes.len() { return (.None, bytes.len()) }
+    let hdr_size: u64 = cb_read_u32_be(bytes, offset).to_u64()
+    let ver: u32 = cb_read_u32_be(bytes, offset + 4u64)
+    let w: u32 = cb_read_u32_be(bytes, offset + 8u64)
+    let h: u32 = cb_read_u32_be(bytes, offset + 12u64)
+    let bpp: u32 = cb_read_u32_be(bytes, offset + 16u64)
+    if (ver != 1u32 && ver != 2u32) || (bpp != 1u32 && bpp != 4u32) { return (.None, bytes.len()) }
+    if w == 0u32 || h == 0u32 || w > 4096u32 || h > 4096u32 { return (.None, bytes.len()) }
+    let min_hdr: u64 = if ver == 2u32 { 28u64 } else { 20u64 }
+    if hdr_size < min_hdr || offset + hdr_size > bytes.len() { return (.None, bytes.len()) }
+    if ver == 2u32 && !cb_ascii_tag(bytes, offset + 20u64, 'G', 'I', 'M', 'P') { return (.None, bytes.len()) }
+    let spacing: f32 = if ver == 2u32 {
+        let sp_u: u32 = cb_read_u32_be(bytes, offset + 24u64)
+        if sp_u > 0u32 { sp_u.to_f32() * 0.01f32 } else { 0.25f32 }
+    } else {
+        0.25f32
+    }
+    let name_start: u64 = offset + min_hdr
+    let name_end: u64 = offset + hdr_size
+    let nbuf: Vec<u8> = []
+    for k in name_start..name_end {
+        let ch: u8 = bytes[k]
+        if ch == 0u8 { break }
+        if ch >= 32u8 && ch <= 126u8 { nbuf.push(ch) }
+    }
+    let bname: str = if nbuf.len() > 0u64 {
+        match try std.text.from_utf8(nbuf) { .Ok(s) => s, .Err(_) => base_name.clone() }
+    } else {
+        base_name.clone()
+    }
+    let data_start: u64 = offset + hdr_size
+    let data_len: u64 = w.to_u64() * h.to_u64() * bpp.to_u64()
+    if data_start + data_len > bytes.len() { return (.None, bytes.len()) }
+    let next_off: u64 = data_start + data_len
+    if bpp == 1u32 {
+        let alpha: Vec<u8> = Vec.with_capacity_u8(data_len)
+        for i in 0u64..data_len { alpha.push(bytes[data_start + i]) }
+        (create_brush_from_alpha(bname, alpha.view_of(), w, h, spacing), next_off)
+    } else {
+        let rgba: Vec<u8> = Vec.with_capacity_u8(data_len)
+        for i in 0u64..data_len { rgba.push(bytes[data_start + i]) }
+        (create_brush_from_rgba(bname, rgba.view_of(), w, h), next_off)
+    }
+}
+
+/// Decodes a GIMP `.gih` (Image Hose) multi-brush pipe containing concatenated `.gbr` cells.
+pub fn decode_gih_brushes(base_name: str, bytes: [u8]) -> Vec<CustomBrush> {
+    let out: Vec<CustomBrush> = []
+    if bytes.len() < 32u64 { return out }
+    let nl1: u64 = 0u64
+    let scan_lim: u64 = if bytes.len() < 512u64 { bytes.len() } else { 512u64 }
+    let found1: bool = for i in 0u64..scan_lim {
+        if bytes[i] == 10u8 { nl1 = i; break true }
+    } else {
+        false
+    }
+    if !found1 || nl1 + 2u64 >= scan_lim { return out }
+    let nl2: u64 = 0u64
+    let found2: bool = for i in (nl1 + 1u64)..scan_lim {
+        if bytes[i] == 10u8 { nl2 = i; break true }
+    } else {
+        false
+    }
+    if !found2 { return out }
+    let pos: u64 = nl2 + 1u64
+    while pos + 28u64 <= bytes.len() && out.len() < 64u64 {
+        let (opt_cb, next_pos) = decode_gbr_at("${base_name} ${out.len() + 1u64}", bytes, pos)
+        if next_pos <= pos { break }
+        if opt_cb is .Some(cb) { out.push(cb) } else { break }
+        pos = next_pos
+    }
+    out
+}
+
+/// Universal custom brush importer: auto-detects Vampix `.vbr`, Photoshop/Affinity `.abr` (v1/v2/v6..v10),
+/// GIMP `.gbr`, GIMP `.gih`, Krita `.kpp`, and standard raster images (PNG/JPEG/WebP/BMP/GIF/QOI/PPM).
+pub fn import_brushes_from_bytes(base_name: str, bytes: [u8]) -> Vec<CustomBrush> {
+    if bytes.len() < 8u64 { return [] }
+    // 1. Native Vampix `.vbr` bundle
+    if cb_ascii_tag(bytes, 0u64, 'V', 'B', 'R', '1') {
+        let vbr: Vec<CustomBrush> = decode_custom_brushes(bytes)
+        if vbr.len() > 0u64 { return vbr }
+    }
+    // 2. GIMP `.gbr`
+    let (gbr_opt, _) = decode_gbr_at(base_name, bytes, 0u64)
+    if gbr_opt is .Some(cb) {
+        let res: Vec<CustomBrush> = []
+        res.push(cb)
+        return res
+    }
+    // 3. GIMP `.gih` brush pipe
+    let gih: Vec<CustomBrush> = decode_gih_brushes(base_name, bytes)
+    if gih.len() > 0u64 { return gih }
+    // 4. Adobe Photoshop / Affinity `.abr`
+    let abr: Vec<CustomBrush> = decode_abr_brushes(base_name, bytes)
+    if abr.len() > 0u64 { return abr }
+    // 5. Raster image / Krita `.kpp` (PNG)
+    if create_brush_from_image_bytes(base_name, bytes) is .Some(cb) {
+        let res: Vec<CustomBrush> = []
+        res.push(cb)
+        return res
+    }
+    []
 }
 
 priv fn cb_push_u32_le(mut out: Vec<u8>, v: u32) {

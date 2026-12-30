@@ -11,8 +11,8 @@ foreach ($f in @('build-linux-packages.sh', 'vampix.spec', 'vampix.desktop', 'va
     }
 }
 
-Write-Host "=== Building Linux binary + Debian .deb via WSL (Debian) ==="
-wsl -d Debian -- bash -lc "cd '$wslRoot' && chmod +x installer/linux/build-linux-packages.sh && ./installer/linux/build-linux-packages.sh deb"
+Write-Host "=== Building Linux binary (with wgpu-native v29) + Debian .deb via WSL (Debian) ==="
+wsl -d Debian -- bash -lc "cd '$wslRoot' && chmod +x installer/linux/build-linux-packages.sh && FORCE_REBUILD=1 ./installer/linux/build-linux-packages.sh deb"
 if ($LASTEXITCODE -ne 0) {
     Write-Warning "Debian .deb build returned exit code $LASTEXITCODE."
 }

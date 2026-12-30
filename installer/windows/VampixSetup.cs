@@ -243,7 +243,7 @@ namespace VampixInstaller {
             Controls.Add(_progress);
 
             _statusLbl = new Label {
-                Text = "Ready to install Vampix 0.4.1 (x64)  |  GNU GPL v3",
+                Text = "Ready to install Vampix 0.4.4 (x64)  |  GNU GPL v3",
                 Font = new Font("Segoe UI", 8.8f), ForeColor = Color.FromArgb(160, 164, 178),
                 BackColor = Color.Transparent, Location = new Point(36, 352), Size = new Size(420, 22)
             };
@@ -319,7 +319,7 @@ namespace VampixInstaller {
             using (SolidBrush pbr = new SolidBrush(Color.FromArgb(215, 38, 61)))
                 g.FillPath(pbr, pp);
             using (Font pf = new Font("Segoe UI Semibold", 8.2f, FontStyle.Bold))
-                TextRenderer.DrawText(g, "v0.4.1", pf, pill, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(g, "v0.4.4", pf, pill, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
             using (Font subFont = new Font("Segoe UI", 9.8f))
             using (SolidBrush mutBr = new SolidBrush(Color.FromArgb(165, 168, 182)))
@@ -425,7 +425,7 @@ namespace VampixInstaller {
         private static void RegisterUninstall(string installDir, string uninstExe, string icoPath) {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Vampix")) {
                 key.SetValue("DisplayName", "Vampix");
-                key.SetValue("DisplayVersion", "0.4.1");
+                key.SetValue("DisplayVersion", "0.4.4");
                 key.SetValue("Publisher", "Vampix Project");
                 key.SetValue("InstallLocation", installDir);
                 key.SetValue("DisplayIcon", icoPath);

@@ -6,19 +6,61 @@ set -euo pipefail
 #   ./installer/linux/build-linux-packages.sh [all|build|deb|rpm]
 
 MODE="${1:-all}"
-VERSION="0.4.1"
+VERSION="0.4.4"
 ARCH_DEB="amd64"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST="$ROOT/dist"
 LINUX_BIN="$DIST/vampix-linux-x64"
+WGPU_SO="$DIST/libwgpu_native.so"
+WGPU_VER="v29.0.1.1"
+WGPU_DIR="$HOME/.local/share/vampix-wgpu-${WGPU_VER}"
 
 mkdir -p "$DIST"
 
+ensure_wgpu_native() {
+    local zip="$ROOT/.tools/wgpu-${WGPU_VER}-linux-x86_64-release.zip"
+    local url="https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VER}/wgpu-linux-x86_64-release.zip"
+    mkdir -p "$ROOT/.tools"
+    if [[ ! -f "$zip" ]]; then
+        echo "=== Downloading wgpu-native ${WGPU_VER} Linux x86_64 ==="
+        curl -fL "$url" -o "$zip"
+    fi
+    if [[ ! -f "$WGPU_DIR/include/webgpu/webgpu.h" || ! -f "$WGPU_DIR/lib/libwgpu_native.so" ]]; then
+        echo "=== Extracting wgpu-native ${WGPU_VER} ==="
+        rm -rf "$WGPU_DIR"
+        mkdir -p "$WGPU_DIR"
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$zip" -d "$WGPU_DIR"
+        elif command -v python3 >/dev/null 2>&1; then
+            python3 -m zipfile -e "$zip" "$WGPU_DIR"
+        else
+            echo "ERROR: Neither unzip nor python3 found to extract $zip." >&2
+            return 1
+        fi
+    fi
+    if [[ ! -f "$WGPU_DIR/include/webgpu/webgpu.h" || ! -f "$WGPU_DIR/lib/libwgpu_native.so" ]]; then
+        echo "ERROR: wgpu-native archive missing include/webgpu/webgpu.h or lib/libwgpu_native.so." >&2
+        return 1
+    fi
+    cp -f "$WGPU_DIR/lib/libwgpu_native.so" "$WGPU_SO"
+    chmod 0755 "$WGPU_SO"
+
+    local cc_wrap="$WGPU_DIR/wgpu-cc"
+    cat > "$cc_wrap" << EOF
+#!/bin/sh
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"${WGPU_DIR}/include" -L"${WGPU_DIR}/lib" -Wl,-rpath,'\$ORIGIN' -Wl,-rpath,/usr/lib/vampix "\$@"
+EOF
+    chmod 0755 "$cc_wrap"
+    export BLOOD_CC="$cc_wrap"
+}
+
 build_linux_binary() {
-    if [[ -x "$LINUX_BIN" && "${FORCE_REBUILD:-0}" != "1" ]]; then
+    if [[ -x "$LINUX_BIN" && -f "$WGPU_SO" && "${FORCE_REBUILD:-0}" != "1" ]]; then
         echo "Using existing Linux binary: $LINUX_BIN"
         return 0
     fi
+
+    ensure_wgpu_native
 
     BLOOD_BIN="${BLOOD_BIN:-$(command -v blood || true)}"
     if [[ -z "$BLOOD_BIN" ]]; then
@@ -71,10 +113,14 @@ build_linux_binary() {
     export BLOOD_DB="${BLOOD_DB:-$HOME/.local/share/vampix-blood-db}"
     mkdir -p "$BLOOD_CACHE_DIR" "$BLOOD_DB"
 
-    echo "=== Building Vampix Linux binary with $BLOOD_BIN ==="
-    (cd "$ROOT" && "$BLOOD_BIN" build vampix.main --release -o "$LINUX_BIN")
+    echo "=== Building Vampix Linux binary with $BLOOD_BIN (wgpu-native ${WGPU_VER}) ==="
+    if ! (cd "$ROOT" && "$BLOOD_BIN" build vampix.main --release -o "$LINUX_BIN"); then
+        echo "ERROR: Linux build failed. Ensure Linux GUI dev libraries are installed in WSL Debian:" >&2
+        echo "  sudo apt update && sudo apt install -y clang lld pkg-config libwayland-dev libxcb1-dev libxcb-keysyms1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig1-dev" >&2
+        return 1
+    fi
     chmod 0755 "$LINUX_BIN"
-    echo "Built: $LINUX_BIN"
+    echo "Built: $LINUX_BIN (with bundled $WGPU_SO)"
 }
 
 prepare_icon_256() {
@@ -111,6 +157,11 @@ build_deb() {
     mkdir -p "$stage/usr/share/doc/vampix"
 
     install -m 0755 "$LINUX_BIN" "$stage/usr/lib/vampix/vampix"
+    if [[ ! -f "$WGPU_SO" ]]; then
+        echo "ERROR: $WGPU_SO not found. Rebuild the Linux binary with wgpu-native." >&2
+        return 1
+    fi
+    install -m 0755 "$WGPU_SO" "$stage/usr/lib/vampix/libwgpu_native.so"
     install -m 0644 "$ROOT/assets/vampix-logo.png" "$stage/usr/lib/vampix/assets/vampix-logo.png"
     install -m 0644 "$ROOT/assets/vampix-logo-blue.png" "$stage/usr/lib/vampix/assets/vampix-logo-blue.png"
     prepare_icon_256 "$stage/usr/share/icons/hicolor/256x256/apps/vampix.png"
@@ -121,6 +172,7 @@ build_deb() {
 
     cat > "$stage/usr/bin/vampix" << 'EOF'
 #!/bin/sh
+export LD_LIBRARY_PATH="/usr/lib/vampix${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cd /usr/lib/vampix && exec /usr/lib/vampix/vampix "$@"
 EOF
     chmod 0755 "$stage/usr/bin/vampix"
@@ -179,6 +231,11 @@ build_rpm() {
     mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 
     cp "$LINUX_BIN" "$topdir/SOURCES/vampix"
+    if [[ ! -f "$WGPU_SO" ]]; then
+        echo "ERROR: $WGPU_SO not found. Rebuild the Linux binary with wgpu-native." >&2
+        return 1
+    fi
+    cp "$WGPU_SO" "$topdir/SOURCES/libwgpu_native.so"
     cp "$ROOT/assets/vampix-logo.png" "$topdir/SOURCES/vampix-logo.png"
     cp "$ROOT/assets/vampix-logo-blue.png" "$topdir/SOURCES/vampix-logo-blue.png"
     prepare_icon_256 "$topdir/SOURCES/vampix-logo-256.png"
@@ -187,7 +244,7 @@ build_rpm() {
     cp "$ROOT/LICENSE" "$topdir/SOURCES/LICENSE"
     cp "$ROOT/installer/linux/vampix.spec" "$topdir/SPECS/vampix.spec"
 
-    QA_RPATHS=0x0002 rpmbuild --define "_topdir $topdir" -bb "$topdir/SPECS/vampix.spec"
+    QA_RPATHS=0x0013 rpmbuild --define "_topdir $topdir" -bb "$topdir/SPECS/vampix.spec"
     local built_rpm
     built_rpm="$(find "$topdir/RPMS" -name '*.rpm' | head -n 1)"
     cp "$built_rpm" "$DIST/$(basename "$built_rpm")"

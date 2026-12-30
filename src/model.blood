@@ -1086,19 +1086,34 @@ priv fn paint_stamp_f32(
     let oy: i64 = offset_y.to_i64()
     let lwi: i64 = layer_w.to_i64()
     let lhi: i64 = layer_h.to_i64()
+    let is_round: bool = shape == .Round
+    let inner_r2: f32 = inner_r * inner_r
+    let outer_r2: f32 = outer_r * outer_r
     let y: i64 = y0
     while y < y1 {
         let ly: i64 = y - oy
-        if ly >= 0i64 && ly < lhi {
+        let dyf: f32 = y.to_f32() - cy
+        let dy2: f32 = dyf * dyf
+        if ly >= 0i64 && ly < lhi && (!is_round || radius <= 0.0f32 || dy2 < outer_r2) {
             let x: i64 = x0
             while x < x1 {
                 let lx: i64 = x - ox
                 if lx >= 0i64 && lx < lwi {
                     let cov: f32 = if radius <= 0.0f32 {
                         if x == cxi && y == cyi { 1.0f32 } else { 0.0f32 }
+                    } else if is_round {
+                        let dxf: f32 = x.to_f32() - cx
+                        let d2: f32 = dxf * dxf + dy2
+                        if d2 <= inner_r2 {
+                            1.0f32
+                        } else if d2 >= outer_r2 {
+                            0.0f32
+                        } else {
+                            let t: f32 = (outer_r - std.f32.sqrt(d2)) * inv_span
+                            t * t * (3.0f32 - 2.0f32 * t)
+                        }
                     } else {
                         let dxf: f32 = x.to_f32() - cx
-                        let dyf: f32 = y.to_f32() - cy
                         let dist: f32 = brush_shape_dist(shape, dxf, dyf)
                         if dist <= inner_r {
                             1.0f32
@@ -1690,11 +1705,25 @@ pub fn Layer.resized_with(layer: Layer, width: u32, height: u32, filter: Resampl
     if width == 0u32 || height == 0u32 { fail EditError.InvalidSize }
     let source = image.Image { w: layer.width, h: layer.height, pixels: layer.pixels.clone() }
     let result = try { image.resample(source, width, height, to_image_filter(filter))? } catch { _ => fail EditError.Unsupported }
-    let out = layer.clone()
-    out.width = width
-    out.height = height
-    out.pixels = result.pixels
-    out
+    Layer {
+        name: layer.name.clone(),
+        visible: layer.visible,
+        opacity: layer.opacity,
+        blend_mode: layer.blend_mode,
+        kind: layer.kind,
+        width,
+        height,
+        offset_x: layer.offset_x,
+        offset_y: layer.offset_y,
+        pixels: result.pixels,
+        mask: layer.mask.clone(),
+        mask_enabled: layer.mask_enabled,
+        clip_to_below: layer.clip_to_below,
+        adjustment: layer.adjustment,
+        live_filter: layer.live_filter,
+        fx: layer.fx,
+        text_frame: layer.text_frame.clone(),
+    }
 }
 
 pub fn Layer.resized(layer: Layer, width: u32, height: u32) -> Layer fails { EditError } {
@@ -1754,6 +1783,132 @@ priv fn sample_bilinear_rgba(pixels: [u8], w: u32, h: u32, sx: f32, sy: f32) -> 
     let b: u8 = if bi < 0i64 { 0u8 } else if bi > 255i64 { 255u8 } else { bi.to_u8() }
     let a: u8 = if ai < 0i64 { 0u8 } else if ai > 255i64 { 255u8 } else { ai.to_u8() }
     (r, g, b, a)
+}
+
+/// Ultra-fast nearest-neighbor live resize preview (zero float math, skips transparent pixels).
+/// Final bilinear quality is committed on `PointerUp`.
+priv fn layer_transformed_rect_fast(orig: Layer, out_w: u32, out_h: u32, out_x: i32, out_y: i32, flip_x: bool, flip_y: bool) -> Layer {
+    let w: u32 = clamp_dim(out_w.to_i64())
+    let h: u32 = clamp_dim(out_h.to_i64())
+    let w64: u64 = w.to_u64()
+    let h64: u64 = h.to_u64()
+    let sw64: u64 = orig.width.to_u64()
+    let sh64: u64 = orig.height.to_u64()
+    let count: u64 = w64 * h64 * 4u64
+    let src = orig.pixels.view_of()
+    let pixels = Vec.with_capacity_u8(count)
+    pixels.write_zeroed_u8(count, { mut dst: [u8] =>
+        if sw64 > 0u64 && sh64 > 0u64 {
+            let y: u64 = 0u64
+            while y < h64 {
+                let sy_raw: u64 = (y * sh64) / h64
+                let sy: u64 = if flip_y { sh64 - 1u64 - sy_raw } else { sy_raw }
+                let srow: u64 = sy * sw64 * 4u64
+                let drow: u64 = y * w64 * 4u64
+                let x: u64 = 0u64
+                while x < w64 {
+                    let sx_raw: u64 = (x * sw64) / w64
+                    let sx: u64 = if flip_x { sw64 - 1u64 - sx_raw } else { sx_raw }
+                    let soff: u64 = srow + sx * 4u64
+                    let sa: u8 = src[soff + 3u64]
+                    if sa != 0u8 {
+                        let doff: u64 = drow + x * 4u64
+                        dst[doff] = src[soff]
+                        dst[doff + 1u64] = src[soff + 1u64]
+                        dst[doff + 2u64] = src[soff + 2u64]
+                        dst[doff + 3u64] = sa
+                    }
+                    x += 1u64
+                }
+                y += 1u64
+            }
+        }
+        count
+    })
+    Layer {
+        name: orig.name.clone(),
+        visible: orig.visible,
+        opacity: orig.opacity,
+        blend_mode: orig.blend_mode,
+        width: w,
+        height: h,
+        offset_x: out_x,
+        offset_y: out_y,
+        pixels,
+    }
+}
+
+/// Ultra-fast incremental nearest-neighbor live rotation preview.
+/// Final bilinear quality is committed on `PointerUp`.
+priv fn layer_rotated_fast(orig: Layer, angle_rad: f32) -> Layer {
+    let sw: f32 = orig.width.to_f32()
+    let sh: f32 = orig.height.to_f32()
+    let sw_i: i64 = orig.width.to_i64()
+    let sh_i: i64 = orig.height.to_i64()
+    let sw64: u64 = orig.width.to_u64()
+    let c: f32 = std.f32.cos(angle_rad)
+    let s: f32 = std.f32.sin(angle_rad)
+    let ac: f32 = if c < 0.0f32 { -c } else { c }
+    let as_: f32 = if s < 0.0f32 { -s } else { s }
+    let rw: u32 = clamp_dim((sw * ac + sh * as_ + 0.999f32).to_i64())
+    let rh: u32 = clamp_dim((sw * as_ + sh * ac + 0.999f32).to_i64())
+    let rw64: u64 = rw.to_u64()
+    let rh64: u64 = rh.to_u64()
+    let orig_cx: f32 = orig.offset_x.to_f32() + sw * 0.5f32
+    let orig_cy: f32 = orig.offset_y.to_f32() + sh * 0.5f32
+    let new_ox: i32 = (orig_cx - rw.to_f32() * 0.5f32 + 0.5f32).to_i64().to_i32()
+    let new_oy: i32 = (orig_cy - rh.to_f32() * 0.5f32 + 0.5f32).to_i64().to_i32()
+    let dst_cx: f32 = rw.to_f32() * 0.5f32
+    let dst_cy: f32 = rh.to_f32() * 0.5f32
+    let src_cx: f32 = sw * 0.5f32
+    let src_cy: f32 = sh * 0.5f32
+    let src = orig.pixels.view_of()
+    let count: u64 = rw64 * rh64 * 4u64
+    let pixels = Vec.with_capacity_u8(count)
+    pixels.write_zeroed_u8(count, { mut dst: [u8] =>
+        let dx0: f32 = 0.5f32 - dst_cx
+        let y: u64 = 0u64
+        while y < rh64 {
+            let dy: f32 = y.to_f32() + 0.5f32 - dst_cy
+            let sx: f32 = dx0 * c + dy * s + src_cx
+            let sy: f32 = -dx0 * s + dy * c + src_cy
+            let row: u64 = y * rw64 * 4u64
+            let x: u64 = 0u64
+            while x < rw64 {
+                if sx >= 0.0f32 && sy >= 0.0f32 {
+                    let ix: i64 = sx.to_i64()
+                    let iy: i64 = sy.to_i64()
+                    if ix >= 0i64 && ix < sw_i && iy >= 0i64 && iy < sh_i {
+                        let soff: u64 = (iy.to_u64() * sw64 + ix.to_u64()) * 4u64
+                        let sa: u8 = src[soff + 3u64]
+                        if sa != 0u8 {
+                            let doff: u64 = row + x * 4u64
+                            dst[doff] = src[soff]
+                            dst[doff + 1u64] = src[soff + 1u64]
+                            dst[doff + 2u64] = src[soff + 2u64]
+                            dst[doff + 3u64] = sa
+                        }
+                    }
+                }
+                sx += c
+                sy -= s
+                x += 1u64
+            }
+            y += 1u64
+        }
+        count
+    })
+    Layer {
+        name: orig.name.clone(),
+        visible: orig.visible,
+        opacity: orig.opacity,
+        blend_mode: orig.blend_mode,
+        width: rw,
+        height: rh,
+        offset_x: new_ox,
+        offset_y: new_oy,
+        pixels,
+    }
 }
 
 priv fn layer_transformed_rect(orig: Layer, out_w: u32, out_h: u32, out_x: i32, out_y: i32, flip_x: bool, flip_y: bool) -> Layer {
@@ -3447,7 +3602,11 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
             begin_edit_history(mut m, "Rotate layer")
             let idx: u64 = m.document.active_layer
             if idx < m.document.layers.len() {
-                m.document.layers[idx] = Layer.rotated(orig, angle)
+                m.document.layers[idx] = if m.drag_active {
+                    layer_rotated_fast(orig, angle)
+                } else {
+                    Layer.rotated(orig, angle)
+                }
                 m.document.dirty = true
                 mark_dirty_full(mut m)
                 m.revision += 1u64
@@ -3655,7 +3814,11 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
                 m.revision += 1u64
                 m.status = "Reflow text frame ${rw} x ${rh}"
             } else {
-                m.document.layers[idx] = layer_transformed_rect(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                m.document.layers[idx] = if m.drag_active {
+                    layer_transformed_rect_fast(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                } else {
+                    layer_transformed_rect(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                }
                 m.document.dirty = true
                 mark_dirty_full(mut m)
                 m.revision += 1u64
@@ -4674,7 +4837,14 @@ pub fn update(mut m: Model, move msg: Msg) {
                         m.status = "Zoom ${(m.zoom * 100.0f32).to_i64()}%"
                     }
                 } else {
-                    apply_pointer_move(mut m, x, y)
+                    // Commit final high-quality bilinear transform on PointerUp (live drag used fast preview).
+                    if m.tool == .Move && m.xform_handle != .None && m.xform_handle != .Body && m.xform_handle != .ScaleText && !m.xform_target_marquee {
+                        m.drag_active = false
+                        apply_transform_drag(mut m, x, y)
+                        m.drag_active = true
+                    } else {
+                        apply_pointer_move(mut m, x, y)
+                    }
                 }
                 if m.stroke_pending {
                     if m.stroke_use_mask && m.document.active_layer < m.document.layers.len() {
@@ -6235,14 +6405,23 @@ pub fn update(mut m: Model, move msg: Msg) {
             }
         },
         .ImportCustomBrushBytes(name, bytes) => {
-            if create_brush_from_image_bytes(name, bytes.view_of()) is .Some(cb) {
-                let bname: str = cb.name.clone()
-                m.custom_brushes.push(cb)
-                m.active_custom_brush = .Some(m.custom_brushes.len() - 1u64)
+            let imported: Vec<CustomBrush> = import_brushes_from_bytes(name, bytes.view_of())
+            if imported.len() > 0u64 {
+                let first_idx: u64 = m.custom_brushes.len()
+                let first_name: str = imported[0u64].name.clone()
+                let n: u64 = imported.len()
+                for i in 0u64..n {
+                    m.custom_brushes.push(CustomBrush.clone_brush(imported[i]))
+                }
+                m.active_custom_brush = .Some(first_idx)
                 m.tool = .Brush
-                m.status = "Imported custom brush: ${bname}"
+                if n == 1u64 {
+                    m.status = "Imported custom brush: ${first_name}"
+                } else {
+                    m.status = "Imported ${n} brushes from ${name}"
+                }
             } else {
-                m.status = "Could not import brush image"
+                m.status = "Could not import brush file (supported: ABR, GBR, GIH, VBR, KPP, PNG/JPG/WebP)"
             }
         },
         .LoadCustomBrushes(brushes) => {
