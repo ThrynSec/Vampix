@@ -1,0 +1,402 @@
+/// Milestone 12: Interactive Drawing Rulers (0-100% Accuracy + Magnetic Ticks),
+/// Smart Bucket (Gap Recognition, Expansion/Contraction, Eraser Bucket),
+/// Lasso Fill / Lasso Eraser, and Offline QR Brush/Palette Card Generator.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum RulerKind {
+    Off,
+    Straight,
+    Parallel,
+    Circular,
+    Elliptical,
+    Radial,
+    Perspective1Pt,
+    Isometric,
+    Fisheye,
+    Kaleidoscope,
+}
+
+pub fn ruler_kind_name(r: RulerKind) -> str {
+    match r {
+        .Off => "Ruler Off",
+        .Straight => "Straight",
+        .Parallel => "Parallel Lines",
+        .Circular => "Circular",
+        .Elliptical => "Elliptical",
+        .Radial => "Radial (Vanishing Pt)",
+        .Perspective1Pt => "1-Pt Perspective",
+        .Isometric => "Isometric (30 deg)",
+        .Fisheye => "Fisheye Guide",
+        .Kaleidoscope => "Kaleidoscope",
+    }
+}
+
+@derive(Show, Copy)
+pub struct RulerConfig {
+    kind: RulerKind = .Off,
+    cx: f32 = 600.0f32,
+    cy: f32 = 400.0f32,
+    angle_deg: f32 = 0.0f32,
+    radius_x: f32 = 180.0f32,
+    radius_y: f32 = 110.0f32,
+    accuracy: f32 = 1.0f32,
+    magnetic_ticks: bool = false,
+    tick_spacing: f32 = 32.0f32,
+    kaleidoscope_folds: u32 = 6u32,
+}
+
+pub fn RulerConfig.default() -> RulerConfig {
+    RulerConfig {}
+}
+
+/// Snaps `(x, y)` to the active interactive drawing ruler with `cfg.accuracy` (0.0 = visual guide only, 1.0 = full snap)
+/// and optional Magnetic Ticks along the ruler.
+pub fn snap_point_to_ruler(cfg: RulerConfig, x: f32, y: f32, anchor_x: f32, anchor_y: f32) -> (f32, f32) {
+    if cfg.kind == .Off || cfg.accuracy <= 0.001f32 { return (x, y) }
+    let acc: f32 = if cfg.accuracy > 1.0f32 { 1.0f32 } else { cfg.accuracy }
+    let sx: f32 = x
+    let sy: f32 = y
+    let rad: f32 = cfg.angle_deg * 0.017453292f32
+    let ux: f32 = std.f32.cos(rad)
+    let uy: f32 = std.f32.sin(rad)
+
+    match cfg.kind {
+        .Off | .Kaleidoscope => {},
+        .Straight => {
+            let proj: f32 = (x - cfg.cx) * ux + (y - cfg.cy) * uy
+            let p_snap: f32 = if cfg.magnetic_ticks && cfg.tick_spacing >= 4.0f32 {
+                (proj / cfg.tick_spacing + (if proj >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i64().to_f32() * cfg.tick_spacing
+            } else {
+                proj
+            }
+            sx = cfg.cx + ux * p_snap
+            sy = cfg.cy + uy * p_snap
+        },
+        .Parallel => {
+            let proj: f32 = (x - anchor_x) * ux + (y - anchor_y) * uy
+            let p_snap: f32 = if cfg.magnetic_ticks && cfg.tick_spacing >= 4.0f32 {
+                (proj / cfg.tick_spacing + (if proj >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i64().to_f32() * cfg.tick_spacing
+            } else {
+                proj
+            }
+            sx = anchor_x + ux * p_snap
+            sy = anchor_y + uy * p_snap
+        },
+        .Circular => {
+            let dx: f32 = x - cfg.cx
+            let dy: f32 = y - cfg.cy
+            let d: f32 = std.f32.sqrt(dx * dx + dy * dy)
+            let target_r: f32 = if cfg.radius_x < 4.0f32 { 4.0f32 } else { cfg.radius_x }
+            if d > 0.001f32 {
+                let ang: f32 = std.f32.atan2(dy, dx)
+                let a_snap: f32 = if cfg.magnetic_ticks {
+                    let step: f32 = 0.26179939f32
+                    (ang / step + (if ang >= 0.0f32 { 0.5f32 } else { -0.5f32 })).to_i64().to_f32() * step
+                } else {
+                    ang
+                }
+                sx = cfg.cx + std.f32.cos(a_snap) * target_r
+                sy = cfg.cy + std.f32.sin(a_snap) * target_r
+            }
+        },
+        .Elliptical => {
+            let ang: f32 = std.f32.atan2(y - cfg.cy, x - cfg.cx)
+            let rx: f32 = if cfg.radius_x < 4.0f32 { 4.0f32 } else { cfg.radius_x }
+            let ry: f32 = if cfg.radius_y < 4.0f32 { 4.0f32 } else { cfg.radius_y }
+            sx = cfg.cx + std.f32.cos(ang) * rx
+            sy = cfg.cy + std.f32.sin(ang) * ry
+        },
+        .Radial | .Perspective1Pt => {
+            // Snap along the ray from vanishing point (cx, cy) through stroke start (anchor_x, anchor_y)
+            let vx: f32 = anchor_x - cfg.cx
+            let vy: f32 = anchor_y - cfg.cy
+            let vlen: f32 = std.f32.sqrt(vx * vx + vy * vy)
+            if vlen > 1.0f32 {
+                let rx: f32 = vx / vlen
+                let ry: f32 = vy / vlen
+                let proj: f32 = (x - cfg.cx) * rx + (y - cfg.cy) * ry
+                sx = cfg.cx + rx * proj
+                sy = cfg.cy + ry * proj
+            }
+        },
+        .Isometric => {
+            // Snap to nearest of the 3 isometric axes: 30 deg, 150 deg, 90 deg (vertical)
+            let dx: f32 = x - anchor_x
+            let dy: f32 = y - anchor_y
+            let axes_x: [f32; 3] = [0.8660254f32, -0.8660254f32, 0.0f32]
+            let axes_y: [f32; 3] = [0.5f32, 0.5f32, 1.0f32]
+            let best_d2: f32 = 1.0e18f32
+            for k in 0u64..3u64 {
+                let proj: f32 = dx * axes_x[k] + dy * axes_y[k]
+                let cx_p: f32 = anchor_x + axes_x[k] * proj
+                let cy_p: f32 = anchor_y + axes_y[k] * proj
+                let ex: f32 = x - cx_p; let ey: f32 = y - cy_p
+                let d2: f32 = ex * ex + ey * ey
+                if d2 < best_d2 { best_d2 = d2; sx = cx_p; sy = cy_p }
+            }
+        },
+        .Fisheye => {
+            // Curvilinear barrel arc passing through anchor around center (cx, cy)
+            let adx: f32 = anchor_x - cfg.cx
+            let ady: f32 = anchor_y - cfg.cy
+            let r_arc: f32 = std.f32.sqrt(adx * adx + ady * ady)
+            if r_arc > 4.0f32 {
+                let ang: f32 = std.f32.atan2(y - cfg.cy, x - cfg.cx)
+                sx = cfg.cx + std.f32.cos(ang) * r_arc
+                sy = cfg.cy + std.f32.sin(ang) * r_arc
+            }
+        },
+    }
+
+    (x * (1.0f32 - acc) + sx * acc, y * (1.0f32 - acc) + sy * acc)
+}
+
+/// Smart Bucket options: Gap Recognition, Expansion/Contraction under lineart, and Eraser Bucket.
+@derive(Show, Copy)
+pub struct SmartFillOpts {
+    tolerance: u8 = 20u8,
+    gap_close_px: u32 = 0u32,
+    expand_px: i32 = 0i32,
+    erase_bucket: bool = false,
+}
+
+/// Performs Smart Flood Fill on `pixels` with optional Gap Recognition (morphological barrier closing),
+/// Expansion/Contraction (preventing white halos under lineart), and Eraser Bucket (fill to transparency).
+pub fn smart_flood_fill_rgba(
+    mut pixels: [u8],
+    w: u32,
+    h: u32,
+    seed_x: i64,
+    seed_y: i64,
+    opts: SmartFillOpts,
+    fr: u8,
+    fg: u8,
+    fb: u8,
+    fa: u8,
+) -> u64 {
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    if seed_x < 0i64 || seed_y < 0i64 || seed_x >= wi || seed_y >= hi { return 0u64 }
+    let total: u64 = w.to_u64() * h.to_u64()
+    let soff: u64 = (seed_y * wi + seed_x).to_u64() * 4u64
+    let sr: i64 = pixels[soff].to_i64()
+    let sg: i64 = pixels[soff + 1u64].to_i64()
+    let sb: i64 = pixels[soff + 2u64].to_i64()
+    let sa: i64 = pixels[soff + 3u64].to_i64()
+    let tol: i64 = (opts.tolerance.to_i64() * 255i64 + 50i64) / 100i64
+
+    // 1. Build barrier mask (1 = barrier, 0 = fillable) with optional Gap Recognition closing
+    let barrier: Vec<u8> = Vec.filled(total, 0u8)
+    for i in 0u64..total {
+        let off: u64 = i * 4u64
+        let dr: i64 = sr - pixels[off].to_i64()
+        let dg: i64 = sg - pixels[off + 1u64].to_i64()
+        let db: i64 = sb - pixels[off + 2u64].to_i64()
+        let da: i64 = sa - pixels[off + 3u64].to_i64()
+        let match_px: bool = if sa == 0i64 {
+            pixels[off + 3u64].to_i64() <= tol
+        } else {
+            (if dr < 0i64 { -dr } else { dr }) <= tol
+                && (if dg < 0i64 { -dg } else { dg }) <= tol
+                && (if db < 0i64 { -db } else { db }) <= tol
+                && (if da < 0i64 { -da } else { da }) <= tol
+        }
+        if !match_px { barrier[i] = 1u8 }
+    }
+
+    if opts.gap_close_px > 0u32 {
+        let gr: i64 = if opts.gap_close_px > 6u32 { 6i64 } else { opts.gap_close_px.to_i64() }
+        // Dilate barriers by `gr` so gaps <= 2*gr are bridged
+        let dil: Vec<u8> = Vec.filled(total, 0u8)
+        for y in 0i64..hi {
+            for x in 0i64..wi {
+                if barrier[(y * wi + x).to_u64()] != 0u8 {
+                    let y0: i64 = max_i64(0i64, y - gr)
+                    let y1: i64 = min_i64(hi - 1i64, y + gr)
+                    let x0: i64 = max_i64(0i64, x - gr)
+                    let x1: i64 = min_i64(wi - 1i64, x + gr)
+                    for ny in y0..=y1 {
+                        for nx in x0..=x1 { dil[(ny * wi + nx).to_u64()] = 1u8 }
+                    }
+                }
+            }
+        }
+        // Erode back by `gr` (morphological closing closes small lineart gaps without shrinking open rooms!)
+        for y in 0i64..hi {
+            for x in 0i64..wi {
+                let all_bar: bool = true
+                let y0: i64 = max_i64(0i64, y - gr)
+                let y1: i64 = min_i64(hi - 1i64, y + gr)
+                let x0: i64 = max_i64(0i64, x - gr)
+                let x1: i64 = min_i64(wi - 1i64, x + gr)
+                for ny in y0..=y1 {
+                    if !all_bar { break }
+                    for nx in x0..=x1 {
+                        if dil[(ny * wi + nx).to_u64()] == 0u8 { all_bar = false; break }
+                    }
+                }
+                if all_bar { barrier[(y * wi + x).to_u64()] = 1u8 }
+            }
+        }
+    }
+
+    // 2. BFS flood fill from (seed_x, seed_y)
+    let filled_mask: Vec<u8> = Vec.filled(total, 0u8)
+    let start: u64 = (seed_y * wi + seed_x).to_u64()
+    if barrier[start] != 0u8 { return 0u64 }
+    let queue: Vec<u32> = Vec.with_capacity(2048u64)
+    filled_mask[start] = 1u8
+    queue.push(start.to_u32())
+    let head: u64 = 0u64
+    while head < queue.len() {
+        let cur: u64 = queue[head].to_u64()
+        head += 1u64
+        let cx: i64 = (cur % w.to_u64()).to_i64()
+        let cy: i64 = (cur / w.to_u64()).to_i64()
+        let nxs: [i64; 4] = [cx - 1i64, cx + 1i64, cx, cx]
+        let nys: [i64; 4] = [cy, cy, cy - 1i64, cy + 1i64]
+        for d in 0u64..4u64 {
+            let nx: i64 = nxs[d]; let ny: i64 = nys[d]
+            if nx < 0i64 || ny < 0i64 || nx >= wi || ny >= hi { continue }
+            let nidx: u64 = (ny * wi + nx).to_u64()
+            if filled_mask[nidx] == 0u8 && barrier[nidx] == 0u8 {
+                filled_mask[nidx] = 1u8
+                queue.push(nidx.to_u32())
+            }
+        }
+    }
+
+    // 3. Optional Expansion / Contraction (eliminates white halos under anti-aliased lineart)
+    let final_mask: Vec<u8> = if opts.expand_px != 0i32 {
+        let out_m: Vec<u8> = filled_mask.clone()
+        let rad: i64 = if opts.expand_px < 0i32 { (-opts.expand_px).to_i64() } else { opts.expand_px.to_i64() }
+        let r_c: i64 = if rad > 4i64 { 4i64 } else { rad }
+        let grow: bool = opts.expand_px > 0i32
+        for y in 0i64..hi {
+            for x in 0i64..wi {
+                let idx: u64 = (y * wi + x).to_u64()
+                if grow && filled_mask[idx] == 0u8 {
+                    let hit: bool = false
+                    for dy in (-r_c)..=r_c {
+                        if hit { break }
+                        let ny: i64 = y + dy
+                        if ny < 0i64 || ny >= hi { continue }
+                        for dx in (-r_c)..=r_c {
+                            let nx: i64 = x + dx
+                            if nx >= 0i64 && nx < wi && filled_mask[(ny * wi + nx).to_u64()] != 0u8 {
+                                hit = true; break
+                            }
+                        }
+                    }
+                    if hit { out_m[idx] = 1u8 }
+                } else if !grow && filled_mask[idx] != 0u8 {
+                    let edge: bool = false
+                    for dy in (-r_c)..=r_c {
+                        if edge { break }
+                        let ny: i64 = y + dy
+                        if ny < 0i64 || ny >= hi { edge = true; break }
+                        for dx in (-r_c)..=r_c {
+                            let nx: i64 = x + dx
+                            if nx < 0i64 || nx >= wi || filled_mask[(ny * wi + nx).to_u64()] == 0u8 {
+                                edge = true; break
+                            }
+                        }
+                    }
+                    if edge { out_m[idx] = 0u8 }
+                }
+            }
+        }
+        out_m
+    } else {
+        filled_mask
+    }
+
+    // 4. Write fill color (or transparency for Eraser Bucket)
+    let count: u64 = 0u64
+    for i in 0u64..total {
+        if final_mask[i] != 0u8 {
+            let off: u64 = i * 4u64
+            if opts.erase_bucket {
+                pixels[off] = 0u8; pixels[off + 1u64] = 0u8; pixels[off + 2u64] = 0u8; pixels[off + 3u64] = 0u8
+            } else {
+                pixels[off] = fr; pixels[off + 1u64] = fg; pixels[off + 2u64] = fb; pixels[off + 3u64] = fa
+            }
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Generates a 21x21 QR-style shareable code layer encoding a brush or color palette payload string.
+pub fn generate_brush_palette_qr_layer(payload: str, cell_px: u32) -> Layer {
+    let cp: u32 = if cell_px < 4u32 { 4u32 } else if cell_px > 16u32 { 16u32 } else { cell_px }
+    let n: u32 = 21u32
+    let margin: u32 = 2u32
+    let dim: u32 = (n + margin * 2u32) * cp
+    let pixels: Vec<u8> = Vec.filled(dim.to_u64() * dim.to_u64() * 4u64, 255u8)
+    let grid: [u8; 441] = [0u8; 441]
+
+    // Draw 3 standard 7x7 QR finder patterns (TL, TR, BL)
+    let fx: [u32; 3] = [0u32, 14u32, 0u32]
+    let fy: [u32; 3] = [0u32, 0u32, 14u32]
+    for f in 0u64..3u64 {
+        for y in 0u32..7u32 {
+            for x in 0u32..7u32 {
+                let border: bool = x == 0u32 || x == 6u32 || y == 0u32 || y == 6u32
+                let inner: bool = x >= 2u32 && x <= 4u32 && y >= 2u32 && y <= 4u32
+                if border || inner {
+                    grid[((fy[f] + y) * n + (fx[f] + x)).to_u64()] = 1u8
+                }
+            }
+        }
+    }
+    // Timing lines
+    for i in 8u32..13u32 {
+        if (i & 1u32) == 0u32 {
+            grid[(6u32 * n + i).to_u64()] = 1u8
+            grid[(i * n + 6u32).to_u64()] = 1u8
+        }
+    }
+    // Encode payload bits deterministically into data modules
+    let bytes = std.bytes.of_str(payload)
+    let bit_idx: u64 = 0u64
+    for y in 0u32..n {
+        for x in 0u32..n {
+            let in_finder: bool = (x < 8u32 && y < 8u32) || (x >= 13u32 && y < 8u32) || (x < 8u32 && y >= 13u32) || x == 6u32 || y == 6u32
+            if in_finder { continue }
+            let bi: u64 = if bytes.len() > 0u64 { (bit_idx / 8u64) % bytes.len() } else { 0u64 }
+            let bval: u8 = if bytes.len() > 0u64 { bytes[bi] } else { 0x5Au8 }
+            let bit: u8 = (bval >> (bit_idx & 7u64).to_u8()) & 1u8
+            let mask_bit: u8 = if ((x + y) & 1u32) == 0u32 { 1u8 } else { 0u8 }
+            grid[(y * n + x).to_u64()] = bit ^ mask_bit
+            bit_idx += 1u64
+        }
+    }
+
+    for gy in 0u32..n {
+        for gx in 0u32..n {
+            if grid[(gy * n + gx).to_u64()] != 0u8 {
+                let px0: u32 = (gx + margin) * cp
+                let py0: u32 = (gy + margin) * cp
+                for py in py0..(py0 + cp) {
+                    for px in px0..(px0 + cp) {
+                        let off: u64 = (py.to_u64() * dim.to_u64() + px.to_u64()) * 4u64
+                        pixels[off] = 16u8; pixels[off + 1u64] = 16u8; pixels[off + 2u64] = 20u8; pixels[off + 3u64] = 255u8
+                    }
+                }
+            }
+        }
+    }
+
+    Layer {
+        name: "QR Share Card",
+        visible: true,
+        opacity: 255u8,
+        width: dim,
+        height: dim,
+        offset_x: 16i32,
+        offset_y: 16i32,
+        pixels,
+    }
+}

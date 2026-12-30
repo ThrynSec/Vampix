@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           vampix
-Version:        0.3.2
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Native photo editor and digital illustration studio written in Blood
 

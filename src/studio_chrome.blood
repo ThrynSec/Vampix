@@ -427,3 +427,110 @@ priv fn studio_micro_btn(
     if !disabled { v.on_click(move act) }
     v.describe_click_label(label)
 }
+
+/// Sleek Affinity / SerumUI dropdown menu row: left-aligned label, active accent indicator, right-aligned shortcut hint.
+pub fn studio_menu_item(
+    mut v: ui.View<Action>,
+    pal: StudioPalette,
+    id: str,
+    label: str,
+    hint: str,
+    active: bool,
+    move act: Action,
+) {
+    let st = v.style(ui.Style {
+        bg: if active { .Some(pal.card_active_bg) } else { .None },
+        hover_bg: .Some(pal.card_bg),
+        pad: ui.Insets.xy(8.0, 3.0),
+        radius: 4.0,
+    })
+    v.row(id, ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.rect("${id}-dot", ui.Box {
+            w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 13.0 },
+            style: v.style(ui.Style {
+                bg: .Some(if active { pal.accent } else { ui.Color.clear() }),
+                radius: 1.0,
+            }),
+        })
+        v.decorative()
+        v.text("${id}-lbl", label, v.style(ui.Style {
+            color: .Some(if active { pal.text } else { pal.text }),
+            font: ui.Font.sized(11.5, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        }))
+        v.decorative()
+        v.space()
+        if hint != "" {
+            v.text("${id}-hint", hint, v.style(ui.Style {
+                color: .Some(if active { pal.accent } else { pal.muted }),
+                font: ui.Font.sized(10.0, ui.FACE_REGULAR),
+            }))
+            v.decorative()
+        }
+    }
+    v.on_click(move act)
+    v.describe_click_label(label)
+}
+
+/// Subtle uppercase section header inside studio dropdown menus.
+pub fn studio_menu_section(mut v: ui.View<Action>, pal: StudioPalette, id: str, label: str) {
+    v.row(id, ui.Box {
+        w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center,
+        style: v.style(ui.Style { pad: ui.Insets { top: 4.0, right: 8.0, bottom: 1.0, left: 10.0 } }),
+    }) { mut v =>
+        v.text("${id}-t", label, v.style(ui.Style {
+            color: .Some(pal.muted),
+            font: ui.Font.sized(9.5, ui.FACE_MEDIUM),
+        }))
+        v.decorative()
+    }
+}
+
+/// Compact flat 20x20 stepper button (`<`, `>`, `-`, `+`) for blend modes, shapes, and numeric bars.
+pub fn studio_stepper_btn(mut v: ui.View<Action>, pal: StudioPalette, id: str, label: str, move act: Action) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.card_bg),
+        hover_bg: .Some(pal.card_active_bg),
+        border_w: 1.0,
+        border: .Some(pal.hairline),
+        radius: 4.0,
+    })
+    v.row(id, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text("${id}-t", label, v.style(ui.Style {
+            color: .Some(pal.text),
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+        }))
+        v.decorative()
+    }
+    v.on_click(move act)
+    v.describe_click_label(label)
+}
+
+/// Sleek flat SerumUI action pill for tool context bars and popovers (replaces chunky vanilla kit buttons).
+priv fn studio_action_pill(
+    mut v: ui.View<Action>,
+    pal: StudioPalette,
+    id: str,
+    label: str,
+    primary: bool,
+    disabled: bool,
+    move act: Action,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { pal.accent } else { pal.card_bg }),
+        hover_bg: if disabled { .None } else { .Some(if primary { pal.accent } else { pal.card_active_bg }) },
+        border_w: 1.0,
+        border: .Some(if primary { pal.accent } else { pal.hairline }),
+        pad: ui.Insets.xy(9.0, 2.0),
+        radius: 4.0,
+        opacity: if disabled { 0.42f32 } else { 1.0f32 },
+    })
+    v.row(id, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text("${id}-t", label, v.style(ui.Style {
+            color: .Some(if primary { pal.accent_text } else if disabled { pal.muted } else { pal.text }),
+            font: ui.Font.sized(11.0, if primary { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        }))
+        v.decorative()
+    }
+    if !disabled { v.on_click(move act) }
+    v.describe_click_label(label)
+}

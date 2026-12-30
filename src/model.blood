@@ -8,7 +8,7 @@ namespace vampix
 pub enum Persona { Photo, Liquify, Develop, ToneMapping, Export }
 
 @derive(Eq, Show, Copy)
-pub enum Tool { Move, Hand, Zoom, Brush, Eraser, Crop, Marquee, Lasso, SelectionBrush, FloodSelect, ColorPicker, FloodFill, Gradient, Text, Shape, Pen, Smudge, BlurBrush, DodgeBurn, Clone, Healing }
+pub enum Tool { Move, Hand, Zoom, Brush, Eraser, Crop, Marquee, Lasso, SelectionBrush, FloodSelect, ColorPicker, FloodFill, Gradient, Text, Shape, Pen, Smudge, BlurBrush, DodgeBurn, Clone, Healing, LassoFill, LassoEraser, CopyPen }
 
 @derive(Eq, Show, Copy)
 pub enum DodgeBurnMode {
@@ -431,6 +431,18 @@ pub struct Model {
     active_custom_brush: Option<u64>,
     active_ttf: Option<TtfFont>,
     active_font_name: str,
+    stylus_cfg: StylusConfig,
+    stylus_state: StylusState,
+    stylus_presets: Vec<StylusPreset>,
+    ruler_cfg: RulerConfig,
+    ruler_anchor_x: f32,
+    ruler_anchor_y: f32,
+    fill_gap_close: u32,
+    fill_expand: i32,
+    fill_erase_bucket: bool,
+    selection_layer_mode: bool,
+    last_tile_diff: Option<LayerTileDiff>,
+    last_tile_diff_layer: u64,
 }
 
 @derive(Eq, Show, Copy)
@@ -657,6 +669,28 @@ pub enum Msg {
     RenameActiveCustomBrush(str),
     DeleteActiveCustomBrush,
     SetSystemFont(Option<TtfFont>, str),
+    SetStylusPosMode(PositionSmoothMode),
+    SetStylusPosAmount(f32),
+    ToggleStylusCatchUp,
+    ToggleForceFade,
+    SetStylusPressureMode(PressureMode),
+    SetStylusPressureGamma(f32),
+    ToggleStylusInvertPressure,
+    SetStylusSpeedScaling(f32),
+    SetStylusScript(StrokeScript),
+    ToggleStylusHideCursor,
+    ApplyStylusPreset(u64),
+    SaveStylusPreset,
+    GenerateLSystem(LSystemPreset),
+    SetRulerKind(RulerKind),
+    SetRulerAccuracy(f32),
+    SetRulerAngle(f32),
+    ToggleRulerMagneticTicks,
+    SetFillGapClose(u32),
+    SetFillExpand(i32),
+    ToggleFillEraseBucket,
+    ToggleSelectionLayerMode,
+    ExportBrushPaletteQr,
 }
 
 // ---------------------------------------------------------------------------
@@ -2102,8 +2136,28 @@ pub fn Model.init(move doc: Document) -> Model {
         active_custom_brush: .None,
         active_ttf: .None,
         active_font_name: "Built-in Sans",
+        stylus_cfg: StylusConfig.default(),
+        stylus_state: StylusState.new(),
+        stylus_presets: default_stylus_presets(),
+        ruler_cfg: RulerConfig.default(),
+        ruler_anchor_x: 0.0f32,
+        ruler_anchor_y: 0.0f32,
+        fill_gap_close: 0u32,
+        fill_expand: 0i32,
+        fill_erase_bucket: false,
+        selection_layer_mode: false,
+        last_tile_diff: .None,
+        last_tile_diff_layer: 0u64,
     }
 }
+
+pub fn Model.stylus_config(m: Model) -> StylusConfig { m.stylus_cfg }
+pub fn Model.stylus_preset_count(m: Model) -> u64 { m.stylus_presets.len() }
+pub fn Model.ruler_config(m: Model) -> RulerConfig { m.ruler_cfg }
+pub fn Model.fill_gap_close(m: Model) -> u32 { m.fill_gap_close }
+pub fn Model.fill_expand(m: Model) -> i32 { m.fill_expand }
+pub fn Model.fill_erase_bucket(m: Model) -> bool { m.fill_erase_bucket }
+pub fn Model.selection_layer_mode(m: Model) -> bool { m.selection_layer_mode }
 
 pub fn Model.custom_brush_count(m: Model) -> u64 { m.custom_brushes.len() }
 pub fn Model.active_custom_brush_index(m: Model) -> Option<u64> { m.active_custom_brush }
@@ -2794,6 +2848,7 @@ fn tool_name(t: Tool) -> str {
         .Text => "Text", .Shape => "Shape", .Pen => "Pen Tool",
         .Smudge => "Smudge", .BlurBrush => "Blur Brush", .DodgeBurn => "Dodge / Burn",
         .Clone => "Clone Stamp", .Healing => "Healing Brush",
+        .LassoFill => "Lasso Fill", .LassoEraser => "Lasso Eraser", .CopyPen => "Copy Pen",
     }
 }
 
@@ -2979,6 +3034,27 @@ priv fn apply_flood_fill(mut m: Model, seed_x: i64, seed_y: i64) {
     let sel_active: bool = m.has_selection && m.selection_mask.active
     if sel_active && SelectionMask.alpha_at(m.selection_mask, seed_x, seed_y) == 0u8 {
         m.status = "Click inside selection to fill"
+        return
+    }
+    if m.fill_gap_close > 0u32 || m.fill_expand != 0i32 || m.fill_erase_bucket {
+        let cur = Model.document(m)
+        let n: u64 = cur.layers[idx].pixels.len()
+        let ps = cur.layers[idx].pixels.slice_mut(0u64, n)
+        let opts = SmartFillOpts {
+            tolerance: m.fill_tolerance,
+            gap_close_px: m.fill_gap_close,
+            expand_px: m.fill_expand,
+            erase_bucket: m.fill_erase_bucket,
+        }
+        let filled_smart: u64 = smart_flood_fill_rgba(mut ps, cur.layers[idx].width, cur.layers[idx].height, lx, ly, opts, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+        if filled_smart > 0u64 {
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, if m.fill_erase_bucket { "Eraser bucket" } else { "Smart bucket fill" }, cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.fill_erase_bucket { "Erased ${filled_smart} px" } else { "Smart filled ${filled_smart} px" }
+        }
         return
     }
     let total: u64 = l.width.to_u64() * l.height.to_u64()
@@ -3617,27 +3693,71 @@ fn apply_pointer_move(mut m: Model, x: i64, y: i64) {
     }
     match m.tool {
         .Brush | .Eraser => {
+            if m.selection_layer_mode {
+                SelectionMask.ensure_size(mut m.selection_mask, m.document.width, m.document.height)
+                let rad: i64 = (m.brush_size / 2u32).to_i64()
+                let smode: SelectionMode = if m.tool == .Eraser { .Subtract } else { .Add }
+                let empty_v: Vec<u8> = []
+                SelectionMask.paint_dab(mut m.selection_mask, smode, x, y, if rad < 1i64 { 1i64 } else { rad }, SelBrushOpts { soft: true, snap_edges: false }, empty_v.view_of())
+                sync_selection_from_mask(mut m)
+                m.status = "Selection Layer painted"
+                return
+            }
             begin_edit_history(mut m, if m.tool == .Eraser { "Erase stroke" } else { "Brush stroke" })
             let mode: PaintMode = if m.tool == .Eraser { .Erase } else { .Draw }
-            let (fx, fy) = stabilize_point(m, x.to_f32(), y.to_f32())
-            if !m.stroke_has_prev {
-                paint_stroke_curve(mut m, fx, fy, fx, fy, fx, fy, mode)
-                m.stroke_prev_x = fx
-                m.stroke_prev_y = fy
-                m.stroke_mid_x = fx
-                m.stroke_mid_y = fy
-                m.stroke_has_prev = true
-            } else {
-                let mid_x: f32 = (m.stroke_prev_x + fx) * 0.5f32
-                let mid_y: f32 = (m.stroke_prev_y + fy) * 0.5f32
-                paint_stroke_curve(mut m, m.stroke_mid_x, m.stroke_mid_y, m.stroke_prev_x, m.stroke_prev_y, mid_x, mid_y, mode)
-                m.stroke_mid_x = mid_x
-                m.stroke_mid_y = mid_y
-                m.stroke_prev_x = fx
-                m.stroke_prev_y = fy
+            let (raw_fx, raw_fy) = stabilize_point(m, x.to_f32(), y.to_f32())
+            let (rx, ry) = snap_point_to_ruler(m.ruler_cfg, raw_fx, raw_fy, m.ruler_anchor_x, m.ruler_anchor_y)
+            let (fx, fy, size_scale, should_stamp) = stylus_step(mut m.stylus_state, m.stylus_cfg, rx, ry, 1.0f32)
+            if should_stamp {
+                let saved_sz: u32 = m.brush_size
+                if size_scale != 1.0f32 {
+                    let scaled: i64 = (saved_sz.to_f32() * size_scale + 0.5f32).to_i64()
+                    m.brush_size = if scaled < 1i64 { 1u32 } else if scaled > 512i64 { 512u32 } else { scaled.to_u32() }
+                }
+                if !m.stroke_has_prev {
+                    paint_stroke_curve(mut m, fx, fy, fx, fy, fx, fy, mode)
+                    m.stroke_prev_x = fx
+                    m.stroke_prev_y = fy
+                    m.stroke_mid_x = fx
+                    m.stroke_mid_y = fy
+                    m.stroke_has_prev = true
+                } else {
+                    let mid_x: f32 = (m.stroke_prev_x + fx) * 0.5f32
+                    let mid_y: f32 = (m.stroke_prev_y + fy) * 0.5f32
+                    paint_stroke_curve(mut m, m.stroke_mid_x, m.stroke_mid_y, m.stroke_prev_x, m.stroke_prev_y, mid_x, mid_y, mode)
+                    m.stroke_mid_x = mid_x
+                    m.stroke_mid_y = mid_y
+                    m.stroke_prev_x = fx
+                    m.stroke_prev_y = fy
+                }
+                if m.ruler_cfg.kind == .Kaleidoscope && m.ruler_cfg.kaleidoscope_folds >= 2u32 {
+                    let folds: u32 = m.ruler_cfg.kaleidoscope_folds
+                    let step_a: f32 = 6.2831853f32 / folds.to_f32()
+                    let rcx: f32 = m.ruler_cfg.cx; let rcy: f32 = m.ruler_cfg.cy
+                    for k in 1u32..folds {
+                        let ang: f32 = step_a * k.to_f32()
+                        let ca: f32 = std.f32.cos(ang); let sa: f32 = std.f32.sin(ang)
+                        let kx: f32 = rcx + (fx - rcx) * ca - (fy - rcy) * sa
+                        let ky: f32 = rcy + (fx - rcx) * sa + (fy - rcy) * ca
+                        paint_stroke_curve_single(mut m, kx, ky, kx, ky, kx, ky, mode)
+                    }
+                }
+                m.brush_size = saved_sz
             }
             m.revision += 1u64
             m.status = if m.editing_mask { "Painting mask at ${x}, ${y}" } else { "Drawing at ${x}, ${y}" }
+        }
+        .LassoFill | .LassoEraser | .CopyPen => {
+            let n: u64 = m.lasso_pts_x.len()
+            let add_pt: bool = if n == 0u64 { true } else {
+                let pdx: i64 = x - m.lasso_pts_x[n - 1u64]
+                let pdy: i64 = y - m.lasso_pts_y[n - 1u64]
+                pdx * pdx + pdy * pdy >= 4i64
+            }
+            if add_pt {
+                m.lasso_pts_x.push(x)
+                m.lasso_pts_y.push(y)
+            }
         }
         .Smudge | .BlurBrush | .DodgeBurn | .Clone | .Healing => {
             begin_edit_history(mut m, "${tool_name(m.tool)} stroke")
@@ -4126,6 +4246,15 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.status = "Zoom ${(m.zoom * 100.0).to_i64()}%"
         },
         .Undo => {
+            if m.last_tile_diff is .Some(tdiff) {
+                let li: u64 = m.last_tile_diff_layer
+                if li < m.document.layers.len() && m.document.layers[li].width == tdiff.width && m.document.layers[li].height == tdiff.height {
+                    let n: u64 = m.document.layers[li].pixels.len()
+                    let dst = m.document.layers[li].pixels.slice_mut(0u64, n)
+                    apply_layer_tile_diff(tdiff, mut dst)
+                }
+                m.last_tile_diff = .None
+            }
             if History.undo(mut m.history) {
                 m.document = m.history.entries[m.history.cursor].document.clone()
                 mark_dirty_full(mut m)
@@ -4334,7 +4463,10 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.xform_orig_layer = .None
             match m.tool {
                 .Brush | .Eraser => {
-                    if m.brush_opacity < 255u8 && m.document.active_layer < m.document.layers.len() {
+                    m.ruler_anchor_x = x.to_f32()
+                    m.ruler_anchor_y = y.to_f32()
+                    stylus_begin(mut m.stylus_state, x.to_f32(), y.to_f32(), 1.0f32)
+                    if !m.selection_layer_mode && m.brush_opacity < 255u8 && m.document.active_layer < m.document.layers.len() {
                         let idx: u64 = m.document.active_layer
                         let npix: u64 = m.document.layers[idx].width.to_u64() * m.document.layers[idx].height.to_u64()
                         m.stroke_base = m.document.layers[idx].pixels.clone()
@@ -4342,6 +4474,10 @@ pub fn update(mut m: Model, move msg: Msg) {
                         m.stroke_use_mask = true
                     }
                     apply_pointer_move(mut m, x, y)
+                },
+                .LassoFill | .LassoEraser | .CopyPen => {
+                    m.lasso_pts_x = [x]
+                    m.lasso_pts_y = [y]
                 },
                 .Crop | .Marquee => { m.drag_x = x; m.drag_y = y; pointer_selection(mut m, x, y) },
                 .Lasso => {
@@ -4541,6 +4677,15 @@ pub fn update(mut m: Model, move msg: Msg) {
                     apply_pointer_move(mut m, x, y)
                 }
                 if m.stroke_pending {
+                    if m.stroke_use_mask && m.document.active_layer < m.document.layers.len() {
+                        let idx: u64 = m.document.active_layer
+                        let diff: LayerTileDiff = capture_layer_tile_diff(m.document.layers[idx].pixels.view_of(), m.stroke_base.view_of(), m.document.layers[idx].width, m.document.layers[idx].height)
+                        let db: u64 = tile_diff_bytes(diff)
+                        if db > 0u64 {
+                            m.last_tile_diff = .Some(diff)
+                            m.last_tile_diff_layer = idx
+                        }
+                    }
                     History.replace_current(mut m.history, m.document.clone())
                 }
                 if m.tool == .Marquee && m.has_selection {
@@ -4555,6 +4700,74 @@ pub fn update(mut m: Model, move msg: Msg) {
                         sync_selection_from_mask(mut m)
                         m.status = "Selection ${m.selection.width} x ${m.selection.height}"
                     }
+                } else if m.tool == .LassoFill || m.tool == .LassoEraser || m.tool == .CopyPen {
+                    if m.lasso_pts_x.len() >= 3u64 {
+                        let poly_mask: SelectionMask = SelectionMask.empty(m.document.width, m.document.height)
+                        SelectionMask.apply_polygon(mut poly_mask, .New, m.lasso_pts_x.view_of(), m.lasso_pts_y.view_of())
+                        let idx: u64 = m.document.active_layer
+                        if poly_mask.active && idx < m.document.layers.len() {
+                            let cur = Model.document(m)
+                            let l = cur.layers[idx].clone()
+                            let bx0: u32 = poly_mask.bounds.x; let by0: u32 = poly_mask.bounds.y
+                            let bx1: u32 = bx0 + poly_mask.bounds.width; let by1: u32 = by0 + poly_mask.bounds.height
+                            if m.tool == .CopyPen {
+                                let cw: u32 = poly_mask.bounds.width; let ch: u32 = poly_mask.bounds.height
+                                let copy_px: Vec<u8> = Vec.filled(cw.to_u64() * ch.to_u64() * 4u64, 0u8)
+                                for py in 0u32..ch {
+                                    let dy: i64 = (by0 + py).to_i64()
+                                    let ly: i64 = dy - l.offset_y.to_i64()
+                                    if ly < 0i64 || ly >= l.height.to_i64() { continue }
+                                    for px in 0u32..cw {
+                                        let dx: i64 = (bx0 + px).to_i64()
+                                        if SelectionMask.alpha_at(poly_mask, dx, dy) == 0u8 { continue }
+                                        let lx: i64 = dx - l.offset_x.to_i64()
+                                        if lx < 0i64 || lx >= l.width.to_i64() { continue }
+                                        let soff: u64 = (ly.to_u64() * l.width.to_u64() + lx.to_u64()) * 4u64
+                                        let doff: u64 = (py.to_u64() * cw.to_u64() + px.to_u64()) * 4u64
+                                        copy_px[doff] = l.pixels[soff]; copy_px[doff + 1u64] = l.pixels[soff + 1u64]
+                                        copy_px[doff + 2u64] = l.pixels[soff + 2u64]; copy_px[doff + 3u64] = l.pixels[soff + 3u64]
+                                    }
+                                }
+                                cur.layers.push(Layer {
+                                    name: "Copy Pen Cutout",
+                                    visible: true, opacity: 255u8, width: cw, height: ch,
+                                    offset_x: bx0.to_i64().to_i32(), offset_y: by0.to_i64().to_i32(), pixels: copy_px,
+                                })
+                                cur.active_layer = cur.layers.len() - 1u64
+                                cur.dirty = true
+                                m.document = cur.clone()
+                                History.commit(mut m.history, "Copy Pen", cur)
+                                m.status = "Copy Pen cutout created"
+                            } else {
+                                let erase_l: bool = m.tool == .LassoEraser
+                                for dy in by0..by1 {
+                                    let ly: i64 = dy.to_i64() - l.offset_y.to_i64()
+                                    if ly < 0i64 || ly >= l.height.to_i64() { continue }
+                                    for dx in bx0..bx1 {
+                                        if SelectionMask.alpha_at(poly_mask, dx.to_i64(), dy.to_i64()) == 0u8 { continue }
+                                        let lx: i64 = dx.to_i64() - l.offset_x.to_i64()
+                                        if lx < 0i64 || lx >= l.width.to_i64() { continue }
+                                        let off: u64 = (ly.to_u64() * l.width.to_u64() + lx.to_u64()) * 4u64
+                                        if erase_l {
+                                            cur.layers[idx].pixels[off] = 0u8; cur.layers[idx].pixels[off + 1u64] = 0u8
+                                            cur.layers[idx].pixels[off + 2u64] = 0u8; cur.layers[idx].pixels[off + 3u64] = 0u8
+                                        } else {
+                                            cur.layers[idx].pixels[off] = m.brush_r; cur.layers[idx].pixels[off + 1u64] = m.brush_g
+                                            cur.layers[idx].pixels[off + 2u64] = m.brush_b; cur.layers[idx].pixels[off + 3u64] = m.brush_a
+                                        }
+                                    }
+                                }
+                                cur.dirty = true
+                                m.document = cur.clone()
+                                History.commit(mut m.history, if erase_l { "Lasso Eraser" } else { "Lasso Fill" }, cur)
+                                m.status = if erase_l { "Lasso Eraser applied" } else { "Lasso Fill applied" }
+                            }
+                            mark_dirty_full(mut m)
+                            m.revision += 1u64
+                        }
+                    }
+                    m.lasso_pts_x = []
+                    m.lasso_pts_y = []
                 } else if m.tool == .Lasso && m.lasso_mode != .Polygonal {
                     if m.lasso_pts_x.len() >= 3u64 {
                         SelectionMask.ensure_size(mut m.selection_mask, m.document.width, m.document.height)
@@ -6094,6 +6307,70 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.active_font_name = fname.clone()
             rerender_active_text_frame(mut m)
             m.status = "Font: ${fname}"
+        },
+        .SetStylusPosMode(pm) => { m.stylus_cfg.pos_mode = pm; m.status = "Stylus smoothing: ${pos_smooth_name(pm)}" },
+        .SetStylusPosAmount(v) => { m.stylus_cfg.pos_amount = if v < 0.0f32 { 0.0f32 } else if v > 0.98f32 { 0.98f32 } else { v } },
+        .ToggleStylusCatchUp => { m.stylus_cfg.catch_up = !m.stylus_cfg.catch_up; m.status = if m.stylus_cfg.catch_up { "Catch-up ON" } else { "Catch-up OFF" } },
+        .ToggleForceFade => { m.stylus_cfg.force_fade = !m.stylus_cfg.force_fade; m.status = if m.stylus_cfg.force_fade { "Force Fade ON" } else { "Force Fade OFF" } },
+        .SetStylusPressureMode(pm) => { m.stylus_cfg.pressure_mode = pm; m.status = "Pressure: ${pressure_mode_name(pm)}" },
+        .SetStylusPressureGamma(g) => { m.stylus_cfg.pressure_gamma = if g < 0.25f32 { 0.25f32 } else if g > 3.0f32 { 3.0f32 } else { g } },
+        .ToggleStylusInvertPressure => { m.stylus_cfg.invert_pressure = !m.stylus_cfg.invert_pressure; m.status = if m.stylus_cfg.invert_pressure { "Pressure curve inverted" } else { "Pressure curve normal" } },
+        .SetStylusSpeedScaling(s) => { m.stylus_cfg.speed_scaling = if s < -1.0f32 { -1.0f32 } else if s > 1.0f32 { 1.0f32 } else { s } },
+        .SetStylusScript(sc) => { m.stylus_cfg.script = sc; m.status = "Stroke script: ${stroke_script_name(sc)}" },
+        .ToggleStylusHideCursor => { m.stylus_cfg.hide_cursor = !m.stylus_cfg.hide_cursor },
+        .ApplyStylusPreset(pi) => {
+            if pi < m.stylus_presets.len() {
+                m.stylus_cfg = m.stylus_presets[pi].config
+                m.status = "Stylus preset: ${m.stylus_presets[pi].name}"
+            }
+        },
+        .SaveStylusPreset => {
+            let n: u64 = m.stylus_presets.len() + 1u64
+            m.stylus_presets.push(StylusPreset { name: "Preset ${n}", config: m.stylus_cfg })
+            m.status = "Saved Stylus Preset ${n}"
+        },
+        .GenerateLSystem(pr) => {
+            let llayer: Layer = generate_lsystem_layer(pr, m.document.width, m.document.height, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+            let cur = Model.document(m)
+            cur.layers.push(llayer)
+            cur.active_layer = cur.layers.len() - 1u64
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "L-System ${lsystem_preset_name(pr)}", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Generated ${lsystem_preset_name(pr)}"
+        },
+        .SetRulerKind(rk) => {
+            m.ruler_cfg.kind = rk
+            m.ruler_cfg.cx = m.document.width.to_f32() * 0.5f32
+            m.ruler_cfg.cy = m.document.height.to_f32() * 0.5f32
+            m.status = "Ruler: ${ruler_kind_name(rk)}"
+        },
+        .SetRulerAccuracy(a) => { m.ruler_cfg.accuracy = if a < 0.0f32 { 0.0f32 } else if a > 1.0f32 { 1.0f32 } else { a } },
+        .SetRulerAngle(deg) => { m.ruler_cfg.angle_deg = deg },
+        .ToggleRulerMagneticTicks => { m.ruler_cfg.magnetic_ticks = !m.ruler_cfg.magnetic_ticks },
+        .SetFillGapClose(px) => { m.fill_gap_close = if px > 6u32 { 6u32 } else { px } },
+        .SetFillExpand(px) => { m.fill_expand = if px < -4i32 { -4i32 } else if px > 4i32 { 4i32 } else { px } },
+        .ToggleFillEraseBucket => { m.fill_erase_bucket = !m.fill_erase_bucket; m.status = if m.fill_erase_bucket { "Eraser Bucket ON" } else { "Fill Bucket ON" } },
+        .ToggleSelectionLayerMode => {
+            m.selection_layer_mode = !m.selection_layer_mode
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.selection_layer_mode { "Selection Layer active (paint to select)" } else { "Selection Layer off" }
+        },
+        .ExportBrushPaletteQr => {
+            let payload: str = "VAMPIX|RGB:${m.brush_r},${m.brush_g},${m.brush_b}|SZ:${m.brush_size}|POS:${pos_smooth_name(m.stylus_cfg.pos_mode)}"
+            let qr_layer: Layer = generate_brush_palette_qr_layer(payload, 6u32)
+            let cur = Model.document(m)
+            cur.layers.push(qr_layer)
+            cur.active_layer = cur.layers.len() - 1u64
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "QR Share Card", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Generated Brush/Palette QR Card"
         },
     }
 }

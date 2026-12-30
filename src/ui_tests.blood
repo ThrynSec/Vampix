@@ -87,6 +87,7 @@ priv fn make_test_shell(w: u32, h: u32) -> Shell {
         show_brush_picker: false,
         renaming_brush: false,
         brush_rename_field: ui.TextField { value: "" },
+        autosave_rev: 0u64,
     }
 }
 
@@ -762,4 +763,10 @@ test "headless personas smart shapes snapshots and macro controls work cleanly" 
     assert app.show_font_picker
     assert click_id(mut w, mut app, mut sh, root.child("font-picker-overlay").child("font-picker-pos").child("font-picker-card").child("fp-hdr").child("fp-close"))
     assert !app.show_font_picker
+
+    // Open Stylus top-bar menu and toggle Force Fade
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-stylus"))
+    let smenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, smenu.child("m-st-fade"))
+    assert Model.stylus_config(app.model).force_fade
 }

@@ -12,6 +12,7 @@ enum TopMenu {
     Document,
     Layer,
     Filters,
+    Stylus,
     Preferences,
 }
 
@@ -268,6 +269,26 @@ pub enum Action {
     FontSearchChange(ui.FieldChange),
     SelectSystemFont(u64),
     StepSystemFont(i32),
+    SetStylusPosMode(PositionSmoothMode),
+    ToggleStylusCatchUp,
+    ToggleForceFade,
+    SetStylusPressureMode(PressureMode),
+    ToggleStylusInvertPressure,
+    SetStylusSpeedScaling(f32),
+    SetStylusScript(StrokeScript),
+    ToggleStylusHideCursor,
+    ApplyStylusPreset(u64),
+    SaveStylusPreset,
+    GenerateLSystem(LSystemPreset),
+    SetRulerKind(RulerKind),
+    SetRulerAccuracy(f32),
+    ToggleRulerMagneticTicks,
+    SetFillGapClose(u32),
+    SetFillExpand(i32),
+    ToggleFillEraseBucket,
+    ToggleSelectionLayerMode,
+    ExportBrushPaletteQr,
+    RecoverAutosave,
 }
 
 /// Pending native file-dialog request queued by `on_workspace` and handled in `run_app`.
@@ -283,6 +304,7 @@ enum PendingIo {
     NewFromPaste,
     ImportBrush,
     LoadSystemFont(u64),
+    RecoverAutosave,
 }
 
 /// Native window state: domain model plus persistent composited RGBA and
@@ -362,6 +384,7 @@ struct Shell {
     show_brush_picker: bool,
     renaming_brush: bool,
     brush_rename_field: ui.TextField,
+    autosave_rev: u64,
 }
 
 const FIT_W: f32 = 900.0f32
@@ -771,6 +794,26 @@ fn apply(mut m: Model, action: Action) {
         .FontSearchChange(_) => {},
         .SelectSystemFont(_) => {},
         .StepSystemFont(_) => {},
+        .SetStylusPosMode(pm) => update(mut m, .SetStylusPosMode(pm)),
+        .ToggleStylusCatchUp => update(mut m, .ToggleStylusCatchUp),
+        .ToggleForceFade => update(mut m, .ToggleForceFade),
+        .SetStylusPressureMode(pm) => update(mut m, .SetStylusPressureMode(pm)),
+        .ToggleStylusInvertPressure => update(mut m, .ToggleStylusInvertPressure),
+        .SetStylusSpeedScaling(s) => update(mut m, .SetStylusSpeedScaling(s)),
+        .SetStylusScript(sc) => update(mut m, .SetStylusScript(sc)),
+        .ToggleStylusHideCursor => update(mut m, .ToggleStylusHideCursor),
+        .ApplyStylusPreset(pi) => update(mut m, .ApplyStylusPreset(pi)),
+        .SaveStylusPreset => update(mut m, .SaveStylusPreset),
+        .GenerateLSystem(pr) => update(mut m, .GenerateLSystem(pr)),
+        .SetRulerKind(rk) => update(mut m, .SetRulerKind(rk)),
+        .SetRulerAccuracy(a) => update(mut m, .SetRulerAccuracy(a)),
+        .ToggleRulerMagneticTicks => update(mut m, .ToggleRulerMagneticTicks),
+        .SetFillGapClose(px) => update(mut m, .SetFillGapClose(px)),
+        .SetFillExpand(px) => update(mut m, .SetFillExpand(px)),
+        .ToggleFillEraseBucket => update(mut m, .ToggleFillEraseBucket),
+        .ToggleSelectionLayerMode => update(mut m, .ToggleSelectionLayerMode),
+        .ExportBrushPaletteQr => update(mut m, .ExportBrushPaletteQr),
+        .RecoverAutosave => {},
     }
 }
 
@@ -1103,7 +1146,12 @@ fn sync_image(mut sh: ui.Window, mut app: Shell) -> bool needs { ui.WindowHost }
         apply_selection_overlay(app.model.selection_mask, mut prev_sel, w, h)
     }
     if app.use_external {
-        let _ = sh.upload_external(CANVAS_EXT_SLOT, app.preview.view_of(), w.to_u64(), h.to_u64(), ui.PixelOrder.Rgba8)
+        if app.model.zoom <= 0.5f32 && w >= 1024u32 && h >= 1024u32 {
+            let (mw, mh, mip) = downsample_rgba_2x(app.preview.view_of(), w, h)
+            let _ = sh.upload_external(CANVAS_EXT_SLOT, mip.view_of(), mw.to_u64(), mh.to_u64(), ui.PixelOrder.Rgba8)
+        } else {
+            let _ = sh.upload_external(CANVAS_EXT_SLOT, app.preview.view_of(), w.to_u64(), h.to_u64(), ui.PixelOrder.Rgba8)
+        }
         app.image = ui.ImageId.external(CANVAS_EXT_SLOT)
     } else {
         app.image = sh.replace_image(app.image, app.preview.view_of(), w.to_u64(), h.to_u64())
@@ -1319,6 +1367,7 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         show_brush_picker: false,
         renaming_brush: false,
         brush_rename_field: ui.TextField { value: "" },
+        autosave_rev: 0u64,
     }
 }
 
@@ -1587,6 +1636,50 @@ priv fn hit_test_transform_handle(app: Shell, stage_x: f32, stage_y: f32) -> Tra
 priv fn draw_canvas_overlay(app: Shell, mut c: ui.canvas.Ctx, disp_w: f32, disp_h: f32) {
     let zoom: f32 = app.model.zoom
     let pad: f32 = STAGE_PAD
+
+    // Interactive Drawing Ruler Overlay (Milestone 12: synced to canvas zoom & pan).
+    let rcfg: RulerConfig = Model.ruler_config(app.model)
+    if rcfg.kind != .Off {
+        let rst = ui.canvas.StrokeStyle { width: 1.4f32, ink: ui.Color.srgb(255u8, 196u8, 64u8, 0.72) }
+        let rcx: f32 = pad + rcfg.cx * zoom
+        let rcy: f32 = pad + rcfg.cy * zoom
+        let rad_r: f32 = rcfg.angle_deg * 0.017453292f32
+        let ux: f32 = std.f32.cos(rad_r); let uy: f32 = std.f32.sin(rad_r)
+        match rcfg.kind {
+            .Off => {},
+            .Straight | .Parallel => {
+                c.line(ui.canvas.Pt.new(rcx - ux * 400.0f32, rcy - uy * 400.0f32), ui.canvas.Pt.new(rcx + ux * 400.0f32, rcy + uy * 400.0f32), rst)
+                if rcfg.kind == .Parallel {
+                    let px_n: f32 = -uy * 48.0f32 * zoom; let py_n: f32 = ux * 48.0f32 * zoom
+                    c.line(ui.canvas.Pt.new(rcx + px_n - ux * 400.0f32, rcy + py_n - uy * 400.0f32), ui.canvas.Pt.new(rcx + px_n + ux * 400.0f32, rcy + py_n + uy * 400.0f32), rst)
+                    c.line(ui.canvas.Pt.new(rcx - px_n - ux * 400.0f32, rcy - py_n - uy * 400.0f32), ui.canvas.Pt.new(rcx - px_n + ux * 400.0f32, rcy - py_n + uy * 400.0f32), rst)
+                }
+            },
+            .Circular | .Elliptical | .Fisheye => {
+                c.arc(ui.canvas.Pt.new(rcx, rcy), rcfg.radius_x * zoom, 0.0f32, TAU_F32, rst)
+                c.arc(ui.canvas.Pt.new(rcx, rcy), 4.0f32, 0.0f32, TAU_F32, rst)
+            },
+            .Radial | .Perspective1Pt => {
+                c.arc(ui.canvas.Pt.new(rcx, rcy), 5.0f32, 0.0f32, TAU_F32, rst)
+                for k in 0u32..12u32 {
+                    let a: f32 = k.to_f32() * (TAU_F32 / 12.0f32)
+                    c.line(ui.canvas.Pt.new(rcx, rcy), ui.canvas.Pt.new(rcx + std.f32.cos(a) * 320.0f32, rcy + std.f32.sin(a) * 320.0f32), rst)
+                }
+            },
+            .Isometric => {
+                c.line(ui.canvas.Pt.new(rcx, rcy - 260.0f32), ui.canvas.Pt.new(rcx, rcy + 260.0f32), rst)
+                c.line(ui.canvas.Pt.new(rcx - 260.0f32, rcy - 150.0f32), ui.canvas.Pt.new(rcx + 260.0f32, rcy + 150.0f32), rst)
+                c.line(ui.canvas.Pt.new(rcx - 260.0f32, rcy + 150.0f32), ui.canvas.Pt.new(rcx + 260.0f32, rcy - 150.0f32), rst)
+            },
+            .Kaleidoscope => {
+                let folds: u32 = if rcfg.kaleidoscope_folds < 2u32 { 6u32 } else { rcfg.kaleidoscope_folds }
+                for k in 0u32..folds {
+                    let a: f32 = k.to_f32() * (TAU_F32 / folds.to_f32())
+                    c.line(ui.canvas.Pt.new(rcx, rcy), ui.canvas.Pt.new(rcx + std.f32.cos(a) * 300.0f32, rcy + std.f32.sin(a) * 300.0f32), rst)
+                }
+            },
+        }
+    }
 
     // Precision Square / Isometric Grid Overlay (Milestone 8).
     let gmode: GridMode = Model.grid_mode(app.model)
@@ -1863,8 +1956,9 @@ priv fn draw_canvas_overlay(app: Shell, mut c: ui.canvas.Ctx, disp_w: f32, disp_
         c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x1, y1 - hl), handle_st)
     }
 
-    // Live cursor overlays when hovering over the canvas.
-    if app.hover_active {
+    // Live cursor overlays when hovering over the canvas (honors Stylus hide_cursor while drawing).
+    let hide_cur: bool = Model.stylus_config(app.model).hide_cursor && app.model.drag_active
+    if app.hover_active && !hide_cur {
         let hx: f32 = pad + app.hover_x
         let hy: f32 = pad + app.hover_y
         if app.model.tool == .ColorPicker {
@@ -2106,6 +2200,7 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
     }) { mut v =>
         studio_panel_tab(mut v, pal, "layers-heading", "Layers", true, .ToggleMidStudio)
         v.space()
+        studio_seg_btn(mut v, pal, "sel-layer-toggle", "Sel Layer", Model.selection_layer_mode(app.model), .ToggleSelectionLayerMode)
         v.text("layers-count", "${count}", text_style(mut v, 10.5, pal.muted))
     }
     studio_hsep(mut v, pal, "layers-hdr-sep")
@@ -2113,12 +2208,12 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
     // Active layer opacity + Blend Mode control (flush Affinity Photo 2 studio bar).
     let active_bm: BlendMode = Model.active_blend_mode(app.model)
     v.row("layer-opacity-bar", ui.Box {
-        w: .Fill, h: .Hug, gap: 4.0, align: .Center,
-        style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 4.0) }),
+        w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center,
+        style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 2.0) }),
     }) { mut v =>
         v.text("layer-opacity-label", "Op", text_style(mut v, 10.5, pal.muted))
         ui.kit.slider(mut v, "active-layer-opacity", "Layer opacity", active_op.to_u64().to_f32(), ui.kit.SliderSpec {
-            min: 0.0f32, max: 255.0f32, step: 1.0f32, width: 72.0f32,
+            min: 0.0f32, max: 255.0f32, step: 1.0f32, width: 64.0f32,
         }, theme, |val: f32| -> Action {
             let clamped: i64 = val.to_i64()
             let byte: u8 = if clamped < 0i64 { 0u8 } else if clamped > 255i64 { 255u8 } else { clamped.to_u8() }
@@ -2126,9 +2221,21 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
         })
         draw_editable_num(app, mut v, theme, pal, "layer-opacity-pct", .LayerOpacity, "${active_pct}", "%")
         studio_vsep(mut v, pal, "layer-bm-sep", 14.0f32)
-        ui.kit.button(mut v, "blend-prev", "<", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .StepBlendMode(-1))
-        v.text("blend-name", blend_mode_name(active_bm), text_style(mut v, 10.5, pal.text))
-        ui.kit.button(mut v, "blend-next", ">", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .StepBlendMode(1))
+        studio_stepper_btn(mut v, pal, "blend-prev", "<", .StepBlendMode(-1))
+        v.row("blend-pill", ui.Box {
+            w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center,
+            style: v.style(ui.Style {
+                bg: .Some(pal.card_bg),
+                border_w: 1.0,
+                border: .Some(pal.hairline),
+                pad: ui.Insets.xy(4.0, 1.0),
+                radius: 4.0,
+            }),
+        }) { mut v =>
+            v.text("blend-name", blend_mode_name(active_bm), text_style(mut v, 10.5, pal.text))
+            v.decorative()
+        }
+        studio_stepper_btn(mut v, pal, "blend-next", ">", .StepBlendMode(1))
     }
     studio_hsep(mut v, pal, "layers-op-sep")
 
@@ -2220,8 +2327,8 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                 } else {
                     let sel_style = v.style(ui.Style {
                         color: .Some(if visible { pal.text } else { pal.muted }),
-                        font: ui.Font.sized(12.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
-                        pad: ui.Insets.xy(4.0, 4.0),
+                        font: ui.Font.sized(11.5, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+                        pad: ui.Insets.xy(4.0, 3.0),
                         radius: 4.0,
                     })
                     v.button_box("layer-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectLayer(i))
@@ -2233,9 +2340,38 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                             .Cancel => .Some(.LayerDragCancel),
                         }
                     })
-                    v.text("layer-pct-${i}", "${pct}%", text_style(mut v, 11.0, pal.muted))
+                    let lbadge: str = if app.model.document.layers[i].kind == .Adjustment {
+                        "ADJ"
+                    } else if app.model.document.layers[i].kind == .LiveFilter {
+                        "FLT"
+                    } else if LayerFx.has_any(app.model.document.layers[i].fx) {
+                        "FX"
+                    } else if app.model.document.layers[i].mask is .Some(_) {
+                        "M"
+                    } else if app.model.document.layers[i].text_frame is .Some(_) {
+                        "T"
+                    } else {
+                        ""
+                    }
+                    if lbadge != "" {
+                        v.row("layer-bdg-${i}", ui.Box {
+                            w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center,
+                            style: v.style(ui.Style {
+                                bg: .Some(pal.card_bg),
+                                border_w: 1.0,
+                                border: .Some(pal.accent.with_alpha(0.55)),
+                                pad: ui.Insets.xy(4.0, 0.0),
+                                radius: 3.0,
+                            }),
+                        }) { mut v =>
+                            v.text("layer-bdg-t-${i}", lbadge, text_style(mut v, 9.0, pal.accent))
+                            v.decorative()
+                        }
+                    }
+                    v.text("layer-pct-${i}", "${pct}%", text_style(mut v, 10.5, pal.muted))
                 }
             }
+            studio_hsep(mut v, pal, "layer-row-sep-${i}")
             k += 1u64
         }
     }
@@ -3155,6 +3291,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     studio_menu_trigger(mut v, pal, "menu-document", "Document", app.open_menu == .Document, .ToggleTopMenu(.Document))
                     studio_menu_trigger(mut v, pal, "menu-layer", "Layer", app.open_menu == .Layer, .ToggleTopMenu(.Layer))
                     studio_menu_trigger(mut v, pal, "menu-filters", "Filters", app.open_menu == .Filters, .ToggleTopMenu(.Filters))
+                    studio_menu_trigger(mut v, pal, "menu-stylus", "Stylus", app.open_menu == .Stylus, .ToggleTopMenu(.Stylus))
                     studio_menu_trigger(mut v, pal, "menu-preferences", "Preferences", app.open_menu == .Preferences, .ToggleTopMenu(.Preferences))
                 }
                 v.space()
@@ -3271,8 +3408,8 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         min: 8.0f32, max: 160.0f32, step: 4.0f32, width: 72.0f32,
                     }, theme, |val: f32| -> Action { .SetLiquifyRadius(val.to_i64().to_u32()) })
                     studio_seg_btn(mut v, pal, "liq-mesh", "Mesh", Model.liquify_show_mesh(app.model), .ToggleLiquifyMesh)
-                    ui.kit.button(mut v, "liq-reset", "Reset", ui.kit.ButtonStyle { size: .Sm }, theme, .ResetLiquify)
-                    ui.kit.button(mut v, "liq-done", "Apply", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme, .Persona(.Photo))
+                    studio_action_pill(mut v, pal, "liq-reset", "Reset", false, false, .ResetLiquify)
+                    studio_action_pill(mut v, pal, "liq-done", "Apply", true, false, .Persona(.Photo))
                 }
             } else if app.model.persona == .Develop {
                 let dev: DevelopParams = Model.develop_params(app.model)
@@ -3290,8 +3427,8 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     v.text("dev-sat-l", "Sat", text_style(mut v, 11.0, pal.muted))
                     ui.kit.slider(mut v, "dev-sat-sl", "Saturation", dev.saturation, ui.kit.SliderSpec { min: -1.0f32, max: 1.0f32, step: 0.05f32, width: 68.0f32 }, theme, |val: f32| -> Action { .SetDevelopSaturation(val) })
                     studio_seg_btn(mut v, pal, "dev-clip", "Clip", dev.show_clipping, .ToggleDevelopClipping)
-                    ui.kit.button(mut v, "dev-reset", "Reset", ui.kit.ButtonStyle { size: .Sm }, theme, .ResetDevelop)
-                    ui.kit.button(mut v, "dev-commit", "Develop", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme, .CommitDevelop)
+                    studio_action_pill(mut v, pal, "dev-reset", "Reset", false, false, .ResetDevelop)
+                    studio_action_pill(mut v, pal, "dev-commit", "Develop", true, false, .CommitDevelop)
                 }
             } else if app.model.persona == .ToneMapping {
                 let tm: ToneMapParams = Model.tone_map_params(app.model)
@@ -3308,7 +3445,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     ui.kit.slider(mut v, "tm-comp-sl", "Tone Compression", tm.compression, ui.kit.SliderSpec { min: 0.0f32, max: 1.0f32, step: 0.05f32, width: 68.0f32 }, theme, |val: f32| -> Action { .SetToneMapCompression(val) })
                     v.text("tm-lc-l", "Local", text_style(mut v, 11.0, pal.muted))
                     ui.kit.slider(mut v, "tm-lc-sl", "Local Contrast", tm.local_contrast, ui.kit.SliderSpec { min: 0.0f32, max: 1.5f32, step: 0.05f32, width: 68.0f32 }, theme, |val: f32| -> Action { .SetToneMapLocalContrast(val) })
-                    ui.kit.button(mut v, "tm-commit", "Apply", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme, .CommitToneMap)
+                    studio_action_pill(mut v, pal, "tm-commit", "Apply", true, false, .CommitToneMap)
                 }
             } else if app.model.persona == .Export {
                 v.row("export-persona-bar", ui.Box {
@@ -3316,11 +3453,11 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     style: v.style(ui.Style { bg: .Some(pal.chrome_grad_b), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
                 }) { mut v =>
                     v.text("exp-p-lbl", "Export Slices (${Model.slice_count(app.model)})", text_style(mut v, 11.5, pal.accent))
-                    ui.kit.button(mut v, "slice-add", "+ Slice from Layer / Selection", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, theme, .AddSliceFromLayer)
+                    studio_action_pill(mut v, pal, "slice-add", "+ Slice from Layer / Selection", false, false, .AddSliceFromLayer)
                     if Model.slice_count(app.model) > 0u64 {
-                        ui.kit.button(mut v, "slice-clear", "Clear Slices", ui.kit.ButtonStyle { size: .Sm }, theme, .ClearSlices)
+                        studio_action_pill(mut v, pal, "slice-clear", "Clear Slices", false, false, .ClearSlices)
                     }
-                    ui.kit.button(mut v, "slice-export", "Export Dialog...", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, theme, .OpenExportDialog)
+                    studio_action_pill(mut v, pal, "slice-export", "Export Dialog...", true, false, .OpenExportDialog)
                 }
             } else if app.model.tool == .Brush || app.model.tool == .Eraser {
                 let bshape: BrushShape = Model.brush_shape(app.model)
@@ -3569,11 +3706,11 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                 }) { mut v =>
                     v.text("text-mode-lbl", if editing_now { "Typing on canvas..." } else { "Click canvas to write" }, text_style(mut v, 11.5, if editing_now { pal.accent } else { pal.muted }))
                     if app.sys_fonts.len() > 0u64 {
-                        ui.kit.button(mut v, "font-prev", "<", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .StepSystemFont(-1))
+                        studio_stepper_btn(mut v, pal, "font-prev", "<", .StepSystemFont(-1))
                     }
-                    ui.kit.button(mut v, "font-picker-btn", "Font: ${Model.active_font_name(app.model)} v", ui.kit.ButtonStyle { kind: if app.show_font_picker { .Primary } else { .Secondary }, size: .Sm }, theme, .ToggleFontPicker)
+                    studio_seg_btn(mut v, pal, "font-picker-btn", "Font: ${Model.active_font_name(app.model)} v", app.show_font_picker, .ToggleFontPicker)
                     if app.sys_fonts.len() > 0u64 {
-                        ui.kit.button(mut v, "font-next", ">", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .StepSystemFont(1))
+                        studio_stepper_btn(mut v, pal, "font-next", ">", .StepSystemFont(1))
                     }
                     draw_editable_num(app, mut v, theme, pal, "text-sz-lbl", .TextSize, "${tsz}", "pt")
                     ui.kit.slider(mut v, "text-sz-slider", "Font size", tsz.to_f32(), ui.kit.SliderSpec {
@@ -3626,12 +3763,12 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
                 }) { mut v =>
                     v.text("shape-lbl", "Smart Shape (22)", text_style(mut v, 11.5, pal.muted))
-                    ui.kit.button(mut v, "shape-prev", "<", ui.kit.ButtonStyle { size: .Sm }, theme, .StepSmartShape(-1))
+                    studio_stepper_btn(mut v, pal, "shape-prev", "<", .StepSmartShape(-1))
                     v.text("shape-cur", smart_shape_name(ssh), text_style(mut v, 12.0, pal.text))
-                    ui.kit.button(mut v, "shape-next", ">", ui.kit.ButtonStyle { size: .Sm }, theme, .StepSmartShape(1))
+                    studio_stepper_btn(mut v, pal, "shape-next", ">", .StepSmartShape(1))
                     v.text("shape-pts-lbl", "Pts ${spts}", text_style(mut v, 11.0, pal.muted))
                     ui.kit.slider(mut v, "shape-pts-sl", "Shape points", spts.to_f32(), ui.kit.SliderSpec { min: 3.0f32, max: 16.0f32, step: 1.0f32, width: 64.0f32 }, theme, |val: f32| -> Action { .SetShapePoints(val.to_i64().to_u32()) })
-                    ui.kit.button(mut v, "shape-fill-toggle", if filled { "Fill" } else { "Outline" }, ui.kit.ButtonStyle { size: .Sm }, theme, .ToggleShapeFilled)
+                    studio_seg_btn(mut v, pal, "shape-fill-toggle", if filled { "Fill" } else { "Outline" }, filled, .ToggleShapeFilled)
                     if !filled {
                         v.text("shape-sw-lbl", "Stroke", text_style(mut v, 11.5, pal.muted))
                         draw_editable_num(app, mut v, theme, pal, "shape-sw-val", .ShapeStroke, "${sw}", "px")
@@ -3655,25 +3792,35 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     for m_it in pms {
                         studio_seg_btn(mut v, pal, "pen-m-${m_it}", pen_mode_name(m_it), pm == m_it, .SetPenMode(m_it))
                     }
-                    ui.kit.button(mut v, "pen-commit", "Commit Open", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, disabled: pcnt < 2u64 }, theme, .CommitPenCurve(false))
-                    ui.kit.button(mut v, "pen-close", "Commit Closed", ui.kit.ButtonStyle { size: .Sm, disabled: pcnt < 3u64 }, theme, .CommitPenCurve(true))
-                    ui.kit.button(mut v, "pen-clear", "Clear", ui.kit.ButtonStyle { size: .Sm, disabled: pcnt == 0u64 }, theme, .ClearPenCurve)
+                    studio_action_pill(mut v, pal, "pen-commit", "Commit Open", true, pcnt < 2u64, .CommitPenCurve(false))
+                    studio_action_pill(mut v, pal, "pen-close", "Commit Closed", false, pcnt < 3u64, .CommitPenCurve(true))
+                    studio_action_pill(mut v, pal, "pen-clear", "Clear", false, pcnt == 0u64, .ClearPenCurve)
                 }
             } else if app.model.tool == .FloodFill {
                 let ftol: u8 = Model.fill_tolerance(app.model)
+                let fgap: u32 = Model.fill_gap_close(app.model)
+                let fexp: i32 = Model.fill_expand(app.model)
+                let ferase: bool = Model.fill_erase_bucket(app.model)
                 v.row("fill-bar", ui.Box {
-                    w: .Fill, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center,
+                    w: .Fill, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center,
                     style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
                 }) { mut v =>
-                    v.text("fill-lbl", "Paint Bucket  Tol", text_style(mut v, 11.5, pal.muted))
+                    v.text("fill-lbl", "Smart Bucket  Tol", text_style(mut v, 11.5, pal.muted))
                     draw_editable_num(app, mut v, theme, pal, "fill-tol-val", .FillTolerance, "${ftol}", "%")
                     ui.kit.slider(mut v, "fill-tol-slider", "Paint Bucket tolerance", ftol.to_u64().to_f32(), ui.kit.SliderSpec {
-                        min: 0.0f32, max: 100.0f32, step: 1.0f32, width: 100.0f32,
+                        min: 0.0f32, max: 100.0f32, step: 1.0f32, width: 78.0f32,
                     }, theme, |val: f32| -> Action {
                         let t: i64 = val.to_i64()
                         .SetFillTolerance(if t < 0i64 { 0u8 } else if t > 100i64 { 100u8 } else { t.to_u8() })
                     })
-                    ui.kit.button(mut v, "fill-contig", if Model.fill_contiguous(app.model) { "Contiguous" } else { "Global" }, ui.kit.ButtonStyle { size: .Sm }, theme, .ToggleFillContiguous)
+                    studio_seg_btn(mut v, pal, "fill-contig", if Model.fill_contiguous(app.model) { "Contiguous" } else { "Global" }, Model.fill_contiguous(app.model), .ToggleFillContiguous)
+                    v.text("fill-gap-lbl", "Gap ${fgap}px", text_style(mut v, 11.0, pal.muted))
+                    studio_stepper_btn(mut v, pal, "fill-gap-m", "-", .SetFillGapClose(if fgap > 0u32 { fgap - 1u32 } else { 0u32 }))
+                    studio_stepper_btn(mut v, pal, "fill-gap-p", "+", .SetFillGapClose(if fgap < 6u32 { fgap + 1u32 } else { 6u32 }))
+                    v.text("fill-exp-lbl", "Exp ${fexp}px", text_style(mut v, 11.0, pal.muted))
+                    studio_stepper_btn(mut v, pal, "fill-exp-m", "-", .SetFillExpand(if fexp > -4i32 { fexp - 1i32 } else { -4i32 }))
+                    studio_stepper_btn(mut v, pal, "fill-exp-p", "+", .SetFillExpand(if fexp < 4i32 { fexp + 1i32 } else { 4i32 }))
+                    studio_seg_btn(mut v, pal, "fill-erase-btn", "Eraser Bucket", ferase, .ToggleFillEraseBucket)
                 }
             } else if app.model.tool == .Gradient {
                 let gk: GradientKind = Model.gradient_kind(app.model)
@@ -3891,7 +4038,8 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                 .Document => 68.0f32,
                 .Layer => 144.0f32,
                 .Filters => 196.0f32,
-                .Preferences => 252.0f32,
+                .Stylus => 252.0f32,
+                .Preferences => 308.0f32,
                 .None => 30.0f32,
             }
             v.stack("top-menu-overlay", ui.Box.fill()) { mut v =>
@@ -3903,94 +4051,142 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     style: v.style(ui.Style { pad: ui.Insets { top: 34.0, right: 0.0, bottom: 0.0, left: menu_left } }),
                 }) { mut v =>
                     v.col("top-menu-panel", ui.Box {
-                        w: .Fixed { pt: 224.0 }, h: .Hug, gap: 3.0,
+                        w: .Fixed { pt: 248.0 }, h: .Hug, gap: 1.0,
                         style: v.style(ui.Style {
                             overlay: true,
                             blocks_input: true,
                             bg: .Some(pal.panel_bg),
                             border_w: 1.0,
                             border: .Some(pal.border),
-                            pad: ui.Insets.all(6.0),
-                            radius: 8.0,
+                            pad: ui.Insets.xy(4.0, 5.0),
+                            radius: 7.0,
                         }),
                     }) { mut v =>
                         match app.open_menu {
                             .File => {
-                                ui.kit.button(mut v, "m-new", "New Document... (N)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .NewDialog)
-                                ui.kit.button(mut v, "m-new-from-paste", "New from Paste", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .NewFromPaste)
-                                ui.kit.button(mut v, "m-open", "Open... (O)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .Open)
-                                ui.kit.button(mut v, "m-save", "Save Project (.vmpx)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .SaveProject)
-                                ui.kit.button(mut v, "m-export", "Export... (E)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .OpenExportDialog)
-                                ui.kit.button(mut v, "m-cut", "Cut (Ctrl+X)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .CutClipboard)
-                                ui.kit.button(mut v, "m-copy", "Copy (Ctrl+C)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .CopyClipboard)
-                                ui.kit.button(mut v, "m-paste", "Paste (Ctrl+V)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .PasteClipboard)
-                                ui.kit.button(mut v, "m-tab", "New Tab", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .NewTab)
+                                studio_menu_item(mut v, pal, "m-new", "New Document...", "N", false, .NewDialog)
+                                studio_menu_item(mut v, pal, "m-new-from-paste", "New from Paste", "", false, .NewFromPaste)
+                                studio_menu_item(mut v, pal, "m-open", "Open...", "O", false, .Open)
+                                studio_menu_item(mut v, pal, "m-save", "Save Project (.vmpx)", "Ctrl+S", false, .SaveProject)
+                                studio_menu_item(mut v, pal, "m-export", "Export...", "E", false, .OpenExportDialog)
+                                studio_hsep(mut v, pal, "m-file-s1")
+                                studio_menu_item(mut v, pal, "m-cut", "Cut", "Ctrl+X", false, .CutClipboard)
+                                studio_menu_item(mut v, pal, "m-copy", "Copy", "Ctrl+C", false, .CopyClipboard)
+                                studio_menu_item(mut v, pal, "m-paste", "Paste", "Ctrl+V", false, .PasteClipboard)
+                                studio_hsep(mut v, pal, "m-file-s2")
+                                studio_menu_item(mut v, pal, "m-tab", "New Tab", "", false, .NewTab)
+                                studio_menu_item(mut v, pal, "m-recover", "Recover Autosave", ".vmpx", false, .RecoverAutosave)
                             },
                             .Document => {
-                                ui.kit.button(mut v, "m-resize-doc", "Resize Document...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ResizeDocumentDialog)
-                                ui.kit.button(mut v, "m-resize-canvas", "Resize Canvas...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ResizeCanvasDialog)
-                                ui.kit.button(mut v, "m-trim", "Trim Transparent Canvas", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .TrimCanvas)
-                                ui.kit.button(mut v, "m-scale-layer", "Scale Active Layer...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ScaleLayerDialog)
-                                ui.kit.button(mut v, "m-bd-8", "Color Depth: RGBA/8", ui.kit.ButtonStyle { kind: if Model.bit_depth(app.model) == .Bits8 { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetBitDepth(.Bits8))
-                                ui.kit.button(mut v, "m-bd-16", "Color Depth: RGBA/16", ui.kit.ButtonStyle { kind: if Model.bit_depth(app.model) == .Bits16 { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetBitDepth(.Bits16))
-                                ui.kit.button(mut v, "m-bd-32", "Color Depth: RGBA/32 HDR", ui.kit.ButtonStyle { kind: if Model.bit_depth(app.model) == .Bits32Linear { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetBitDepth(.Bits32Linear))
-                                ui.kit.button(mut v, "m-mirror", "Toggle Mirror View", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleMirrorView)
-                                ui.kit.button(mut v, "m-split", "Toggle Split View", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleSplitView)
+                                studio_menu_section(mut v, pal, "m-doc-h1", "CANVAS & DEPTH")
+                                studio_menu_item(mut v, pal, "m-resize-doc", "Resize Document...", "", false, .ResizeDocumentDialog)
+                                studio_menu_item(mut v, pal, "m-resize-canvas", "Resize Canvas...", "", false, .ResizeCanvasDialog)
+                                studio_menu_item(mut v, pal, "m-trim", "Trim Transparent Canvas", "", false, .TrimCanvas)
+                                studio_menu_item(mut v, pal, "m-scale-layer", "Scale Active Layer...", "", false, .ScaleLayerDialog)
+                                studio_menu_item(mut v, pal, "m-bd-8", "Color Depth: RGBA/8", "8-bit", Model.bit_depth(app.model) == .Bits8, .SetBitDepth(.Bits8))
+                                studio_menu_item(mut v, pal, "m-bd-16", "Color Depth: RGBA/16", "16-bit", Model.bit_depth(app.model) == .Bits16, .SetBitDepth(.Bits16))
+                                studio_menu_item(mut v, pal, "m-bd-32", "Color Depth: RGBA/32 HDR", "32-bit", Model.bit_depth(app.model) == .Bits32Linear, .SetBitDepth(.Bits32Linear))
                                 studio_hsep(mut v, pal, "m-doc-grid-sep")
-                                ui.kit.button(mut v, "m-grid-sq", "Grid: Square", ui.kit.ButtonStyle { kind: if Model.grid_mode(app.model) == .Square { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetGridMode(if Model.grid_mode(app.model) == .Square { .Off } else { .Square }))
-                                ui.kit.button(mut v, "m-grid-iso", "Grid: Isometric", ui.kit.ButtonStyle { kind: if Model.grid_mode(app.model) == .Isometric { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetGridMode(if Model.grid_mode(app.model) == .Isometric { .Off } else { .Isometric }))
-                                ui.kit.button(mut v, "m-snap-grid", if Model.snap_to_grid(app.model) { "Snap to Grid: ON" } else { "Snap to Grid: OFF" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleSnapToGrid)
+                                studio_menu_section(mut v, pal, "m-doc-h2", "VIEW & GRIDS")
+                                studio_menu_item(mut v, pal, "m-mirror", "Mirror View", if Model.mirror_view(app.model) { "ON" } else { "" }, Model.mirror_view(app.model), .ToggleMirrorView)
+                                studio_menu_item(mut v, pal, "m-split", "Split View", if Model.split_view(app.model) { "ON" } else { "" }, Model.split_view(app.model), .ToggleSplitView)
+                                studio_menu_item(mut v, pal, "m-grid-sq", "Square Grid", if Model.grid_mode(app.model) == .Square { "ON" } else { "" }, Model.grid_mode(app.model) == .Square, .SetGridMode(if Model.grid_mode(app.model) == .Square { .Off } else { .Square }))
+                                studio_menu_item(mut v, pal, "m-grid-iso", "Isometric Grid", if Model.grid_mode(app.model) == .Isometric { "ON" } else { "" }, Model.grid_mode(app.model) == .Isometric, .SetGridMode(if Model.grid_mode(app.model) == .Isometric { .Off } else { .Isometric }))
+                                studio_menu_item(mut v, pal, "m-snap-grid", "Snap to Grid", if Model.snap_to_grid(app.model) { "ON" } else { "OFF" }, Model.snap_to_grid(app.model), .ToggleSnapToGrid)
                                 studio_hsep(mut v, pal, "m-doc-comp-sep")
-                                ui.kit.button(mut v, "m-hdr-merge", "HDR Merge (Layers)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunHdrMerge)
-                                ui.kit.button(mut v, "m-focus-merge", "Focus Merge (Layers)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunFocusMerge)
-                                ui.kit.button(mut v, "m-pano-stitch", "Panorama Stitch (Layers)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunPanoramaStitch)
-                                ui.kit.button(mut v, "m-stack-med", "Live Stack: Median", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunLiveStack(.Median))
-                                ui.kit.button(mut v, "m-stack-mean", "Live Stack: Mean", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunLiveStack(.Mean))
-                                ui.kit.button(mut v, "m-astro-stack", "Astrophotography Stack", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .RunAstroStack)
+                                studio_menu_section(mut v, pal, "m-doc-h3", "COMPUTATIONAL")
+                                studio_menu_item(mut v, pal, "m-hdr-merge", "HDR Merge", "Layers", false, .RunHdrMerge)
+                                studio_menu_item(mut v, pal, "m-focus-merge", "Focus Merge", "Layers", false, .RunFocusMerge)
+                                studio_menu_item(mut v, pal, "m-pano-stitch", "Panorama Stitch", "Layers", false, .RunPanoramaStitch)
+                                studio_menu_item(mut v, pal, "m-stack-med", "Live Stack: Median", "Stack", false, .RunLiveStack(.Median))
+                                studio_menu_item(mut v, pal, "m-stack-mean", "Live Stack: Mean", "Stack", false, .RunLiveStack(.Mean))
+                                studio_menu_item(mut v, pal, "m-astro-stack", "Astrophotography Stack", "Astro", false, .RunAstroStack)
                             },
                             .Layer => {
-                                ui.kit.button(mut v, "m-l-new", "New Pixel Layer", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLayer)
-                                ui.kit.button(mut v, "m-l-mask", "Add Raster Mask", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddRasterMask)
-                                ui.kit.button(mut v, "m-l-clip", if Model.active_clip_to_below(app.model) { "Unclip from Layer Below" } else { "Clip to Layer Below" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleClipToBelow)
-                                ui.kit.button(mut v, "m-l-fx", "Layer Effects (FX)...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .OpenLayerFxDialog)
-                                ui.kit.button(mut v, "m-l-freq", "Frequency Separation", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ApplyFrequencySeparation)
+                                studio_menu_section(mut v, pal, "m-l-h1", "LAYER & MASKS")
+                                studio_menu_item(mut v, pal, "m-l-new", "New Pixel Layer", "", false, .AddLayer)
+                                studio_menu_item(mut v, pal, "m-l-mask", "Add Raster Mask", "", Model.active_has_mask(app.model), .AddRasterMask)
+                                studio_menu_item(mut v, pal, "m-l-clip", "Clip to Layer Below", if Model.active_clip_to_below(app.model) { "ON" } else { "" }, Model.active_clip_to_below(app.model), .ToggleClipToBelow)
+                                studio_menu_item(mut v, pal, "m-l-fx", "Layer Effects (FX)...", "FX", LayerFx.has_any(Model.active_layer_fx(app.model)), .OpenLayerFxDialog)
+                                studio_menu_item(mut v, pal, "m-l-freq", "Frequency Separation", "Low/High", false, .ApplyFrequencySeparation)
                                 studio_hsep(mut v, pal, "m-l-sep")
-                                ui.kit.button(mut v, "m-adj-levels", "+ Adj: Levels", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Levels))
-                                ui.kit.button(mut v, "m-adj-curves", "+ Adj: Curves", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Curves))
-                                ui.kit.button(mut v, "m-adj-exp", "+ Adj: Exposure", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Exposure))
-                                ui.kit.button(mut v, "m-adj-hsl", "+ Adj: HSL", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Hsl))
-                                ui.kit.button(mut v, "m-adj-bw", "+ Adj: Black & White", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.BlackAndWhite))
-                                ui.kit.button(mut v, "m-adj-bc", "+ Adj: Brightness / Contrast", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.BrightnessContrast))
-                                ui.kit.button(mut v, "m-adj-vib", "+ Adj: Vibrance", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Vibrance))
-                                ui.kit.button(mut v, "m-adj-wb", "+ Adj: White Balance", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.WhiteBalance))
-                                ui.kit.button(mut v, "m-adj-inv", "+ Adj: Invert", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Invert))
-                                ui.kit.button(mut v, "m-adj-gmap", "+ Adj: Gradient Map", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.GradientMap))
-                                ui.kit.button(mut v, "m-adj-split", "+ Adj: Split Toning", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.SplitToning))
-                                ui.kit.button(mut v, "m-adj-lut", "+ Adj: 3D LUT / Filmic", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddAdjustment(.Lut3d))
+                                studio_menu_section(mut v, pal, "m-l-h2", "ADJUSTMENT LAYERS")
+                                studio_menu_item(mut v, pal, "m-adj-levels", "Levels", "Adj", false, .AddAdjustment(.Levels))
+                                studio_menu_item(mut v, pal, "m-adj-curves", "Curves", "Adj", false, .AddAdjustment(.Curves))
+                                studio_menu_item(mut v, pal, "m-adj-exp", "Exposure", "Adj", false, .AddAdjustment(.Exposure))
+                                studio_menu_item(mut v, pal, "m-adj-hsl", "HSL", "Adj", false, .AddAdjustment(.Hsl))
+                                studio_menu_item(mut v, pal, "m-adj-bw", "Black & White", "Adj", false, .AddAdjustment(.BlackAndWhite))
+                                studio_menu_item(mut v, pal, "m-adj-bc", "Brightness / Contrast", "Adj", false, .AddAdjustment(.BrightnessContrast))
+                                studio_menu_item(mut v, pal, "m-adj-vib", "Vibrance", "Adj", false, .AddAdjustment(.Vibrance))
+                                studio_menu_item(mut v, pal, "m-adj-wb", "White Balance", "Adj", false, .AddAdjustment(.WhiteBalance))
+                                studio_menu_item(mut v, pal, "m-adj-inv", "Invert", "Adj", false, .AddAdjustment(.Invert))
+                                studio_menu_item(mut v, pal, "m-adj-gmap", "Gradient Map", "Adj", false, .AddAdjustment(.GradientMap))
+                                studio_menu_item(mut v, pal, "m-adj-split", "Split Toning", "Adj", false, .AddAdjustment(.SplitToning))
+                                studio_menu_item(mut v, pal, "m-adj-lut", "3D LUT / Filmic", "Adj", false, .AddAdjustment(.Lut3d))
                             },
                             .Filters => {
-                                ui.kit.button(mut v, "m-f-gblur", "Live: Gaussian Blur", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.GaussianBlur))
-                                ui.kit.button(mut v, "m-f-mblur", "Live: Motion Blur", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.MotionBlur))
-                                ui.kit.button(mut v, "m-f-rblur", "Live: Radial Blur", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.RadialBlur))
-                                ui.kit.button(mut v, "m-f-usm", "Live: Unsharp Mask", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.UnsharpMask))
-                                ui.kit.button(mut v, "m-f-clar", "Live: Clarity", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Clarity))
-                                ui.kit.button(mut v, "m-f-hp", "Live: High Pass", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.HighPass))
-                                ui.kit.button(mut v, "m-f-den", "Live: Denoise", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Denoise))
-                                ui.kit.button(mut v, "m-f-noise", "Live: Add Noise", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.AddNoise))
-                                ui.kit.button(mut v, "m-f-vig", "Live: Vignette", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Vignette))
-                                ui.kit.button(mut v, "m-f-half", "Live: Halftone", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Halftone))
-                                ui.kit.button(mut v, "m-f-twirl", "Live: Twirl", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Twirl))
-                                ui.kit.button(mut v, "m-f-rip", "Live: Ripple", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Ripple))
-                                ui.kit.button(mut v, "m-f-l3d", "Live: 3D Lighting", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .AddLiveFilter(.Lighting3d))
-                                ui.kit.button(mut v, "m-f-ewp", "Apply: Erase White Paper", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ApplyDestructiveFilter(.EraseWhitePaper))
+                                studio_menu_section(mut v, pal, "m-f-h1", "LIVE FILTERS")
+                                studio_menu_item(mut v, pal, "m-f-gblur", "Gaussian Blur", "Live", false, .AddLiveFilter(.GaussianBlur))
+                                studio_menu_item(mut v, pal, "m-f-mblur", "Motion Blur", "Live", false, .AddLiveFilter(.MotionBlur))
+                                studio_menu_item(mut v, pal, "m-f-rblur", "Radial Blur", "Live", false, .AddLiveFilter(.RadialBlur))
+                                studio_menu_item(mut v, pal, "m-f-usm", "Unsharp Mask", "Live", false, .AddLiveFilter(.UnsharpMask))
+                                studio_menu_item(mut v, pal, "m-f-clar", "Clarity", "Live", false, .AddLiveFilter(.Clarity))
+                                studio_menu_item(mut v, pal, "m-f-hp", "High Pass", "Live", false, .AddLiveFilter(.HighPass))
+                                studio_menu_item(mut v, pal, "m-f-den", "Denoise", "Live", false, .AddLiveFilter(.Denoise))
+                                studio_menu_item(mut v, pal, "m-f-noise", "Add Noise", "Live", false, .AddLiveFilter(.AddNoise))
+                                studio_menu_item(mut v, pal, "m-f-vig", "Vignette", "Live", false, .AddLiveFilter(.Vignette))
+                                studio_menu_item(mut v, pal, "m-f-half", "Halftone", "Live", false, .AddLiveFilter(.Halftone))
+                                studio_menu_item(mut v, pal, "m-f-twirl", "Twirl", "Live", false, .AddLiveFilter(.Twirl))
+                                studio_menu_item(mut v, pal, "m-f-rip", "Ripple", "Live", false, .AddLiveFilter(.Ripple))
+                                studio_menu_item(mut v, pal, "m-f-l3d", "3D Lighting", "Live", false, .AddLiveFilter(.Lighting3d))
+                                studio_hsep(mut v, pal, "m-f-sep")
+                                studio_menu_item(mut v, pal, "m-f-ewp", "Erase White Paper", "Apply", false, .ApplyDestructiveFilter(.EraseWhitePaper))
+                            },
+                            .Stylus => {
+                                let scfg: StylusConfig = Model.stylus_config(app.model)
+                                let rcfg_m: RulerConfig = Model.ruler_config(app.model)
+                                studio_menu_section(mut v, pal, "m-st-h1", "POSITION SMOOTHING")
+                                let pmodes: [PositionSmoothMode; 5] = [.Off, .PulledString, .MovingAverage, .ExponentialMA, .Inertia]
+                                for pm in pmodes {
+                                    studio_menu_item(mut v, pal, "m-st-pm-${pm}", pos_smooth_name(pm), if scfg.pos_mode == pm { "ON" } else { "" }, scfg.pos_mode == pm, .SetStylusPosMode(pm))
+                                }
+                                studio_menu_item(mut v, pal, "m-st-catch", "Catch-Up on Stop/Lift", if scfg.catch_up { "ON" } else { "OFF" }, scfg.catch_up, .ToggleStylusCatchUp)
+                                studio_menu_item(mut v, pal, "m-st-fade", "Force Fade (Auto-Taper)", if scfg.force_fade { "ON" } else { "OFF" }, scfg.force_fade, .ToggleForceFade)
+                                studio_hsep(mut v, pal, "m-st-s2")
+                                studio_menu_section(mut v, pal, "m-st-h2", "PRESSURE & SPEED")
+                                let prmodes: [PressureMode; 5] = [.Normal, .FixedValue, .SampleAndHold, .MovingAverage, .ExponentialMA]
+                                for prm in prmodes {
+                                    studio_menu_item(mut v, pal, "m-st-pr-${prm}", pressure_mode_name(prm), if scfg.pressure_mode == prm { "ON" } else { "" }, scfg.pressure_mode == prm, .SetStylusPressureMode(prm))
+                                }
+                                studio_menu_item(mut v, pal, "m-st-invp", "Invert Pressure Curve", if scfg.invert_pressure { "ON" } else { "OFF" }, scfg.invert_pressure, .ToggleStylusInvertPressure)
+                                studio_menu_item(mut v, pal, "m-st-spd", "Calligraphy Speed Scaling", if scfg.speed_scaling != 0.0f32 { "ON" } else { "OFF" }, scfg.speed_scaling != 0.0f32, .SetStylusSpeedScaling(if scfg.speed_scaling != 0.0f32 { 0.0f32 } else { -0.55f32 }))
+                                studio_hsep(mut v, pal, "m-st-s3")
+                                studio_menu_section(mut v, pal, "m-st-h3", "INTERACTIVE RULERS (${(rcfg_m.accuracy * 100.0f32).to_i64()}%)")
+                                let rkinds: [RulerKind; 6] = [.Off, .Straight, .Parallel, .Circular, .Radial, .Kaleidoscope]
+                                for rk in rkinds {
+                                    studio_menu_item(mut v, pal, "m-st-rk-${rk}", ruler_kind_name(rk), if rcfg_m.kind == rk { "ON" } else { "" }, rcfg_m.kind == rk, .SetRulerKind(rk))
+                                }
+                                studio_menu_item(mut v, pal, "m-st-mag", "Magnetic Ticks", if rcfg_m.magnetic_ticks { "ON" } else { "OFF" }, rcfg_m.magnetic_ticks, .ToggleRulerMagneticTicks)
+                                studio_hsep(mut v, pal, "m-st-s4")
+                                studio_menu_section(mut v, pal, "m-st-h4", "SCRIPTS, L-SYSTEMS & PRESETS")
+                                studio_menu_item(mut v, pal, "m-st-sc-sin", "Script: Sine Wave", if scfg.script == .SineWave { "ON" } else { "" }, scfg.script == .SineWave, .SetStylusScript(if scfg.script == .SineWave { .None } else { .SineWave }))
+                                studio_menu_item(mut v, pal, "m-st-sc-dot", "Script: Dotted", if scfg.script == .Dotted { "ON" } else { "" }, scfg.script == .Dotted, .SetStylusScript(if scfg.script == .Dotted { .None } else { .Dotted }))
+                                studio_menu_item(mut v, pal, "m-st-ls-tree", "L-System: Fractal Tree", "Gen", false, .GenerateLSystem(.FractalTree))
+                                studio_menu_item(mut v, pal, "m-st-ls-snow", "L-System: Koch Snowflake", "Gen", false, .GenerateLSystem(.KochSnowflake))
+                                studio_menu_item(mut v, pal, "m-st-pre0", "Preset: Clean Inking", "", false, .ApplyStylusPreset(0u64))
+                                studio_menu_item(mut v, pal, "m-st-pre-save", "Save Stylus Preset", "${Model.stylus_preset_count(app.model)}", false, .SaveStylusPreset)
+                                studio_menu_item(mut v, pal, "m-st-qr", "Export Brush/Palette QR Card", "QR", false, .ExportBrushPaletteQr)
                             },
                             .Preferences => {
-                                ui.kit.button(mut v, "m-prefs-modal", "UI Preferences...", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .OpenPreferences)
-                                ui.kit.button(mut v, "m-theme-red", "Theme: Vampix Red", ui.kit.ButtonStyle { kind: if Model.theme(app.model) == .VampixRed { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetTheme(.VampixRed))
-                                ui.kit.button(mut v, "m-theme-blue", "Theme: Studio Blue", ui.kit.ButtonStyle { kind: if Model.theme(app.model) == .StudioBlue { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetTheme(.StudioBlue))
-                                ui.kit.button(mut v, "m-theme-light", "Theme: Vampix Light", ui.kit.ButtonStyle { kind: if Model.theme(app.model) == .VampixLight { .Primary } else { .Ghost }, size: .Sm, fill: true }, theme, .SetTheme(.VampixLight))
-                                ui.kit.button(mut v, "m-reduced-mot", "Toggle Reduced Motion", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleReducedMotion)
-                                ui.kit.button(mut v, "m-shortcuts", "Keyboard Shortcuts (?)", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, fill: true }, theme, .ToggleShortcuts)
+                                studio_menu_item(mut v, pal, "m-prefs-modal", "UI Preferences...", "", false, .OpenPreferences)
+                                studio_hsep(mut v, pal, "m-pref-s1")
+                                studio_menu_section(mut v, pal, "m-pref-h1", "STUDIO THEME")
+                                studio_menu_item(mut v, pal, "m-theme-red", "Vampix Red", "", Model.theme(app.model) == .VampixRed, .SetTheme(.VampixRed))
+                                studio_menu_item(mut v, pal, "m-theme-blue", "Studio Blue", "", Model.theme(app.model) == .StudioBlue, .SetTheme(.StudioBlue))
+                                studio_menu_item(mut v, pal, "m-theme-light", "Vampix Light", "", Model.theme(app.model) == .VampixLight, .SetTheme(.VampixLight))
+                                studio_hsep(mut v, pal, "m-pref-s2")
+                                studio_menu_item(mut v, pal, "m-reduced-mot", "Reduced Motion", if Model.reduced_motion(app.model) { "ON" } else { "OFF" }, Model.reduced_motion(app.model), .ToggleReducedMotion)
+                                studio_menu_item(mut v, pal, "m-shortcuts", "Keyboard Shortcuts", "?", false, .ToggleShortcuts)
                             },
                             .None => {},
                         }
@@ -4025,7 +4221,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         v.row("bp-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                             v.text("bp-title", "Brush Tips", text_style(mut v, 12.0, pal.text))
                             v.space()
-                            ui.kit.button(mut v, "bp-close", "x", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ToggleBrushPicker)
+                            studio_stepper_btn(mut v, pal, "bp-close", "x", .ToggleBrushPicker)
                         }
                         studio_hsep(mut v, pal, "bp-sep-1")
                         // Built-in tips with 20x20 live previews
@@ -4086,13 +4282,13 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
 
                         studio_hsep(mut v, pal, "bp-sep-act")
                         v.row("bp-actions-1", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                            ui.kit.button(mut v, "bp-create", "+ From Sel/Layer", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true }, theme, .CreateCustomBrush)
-                            ui.kit.button(mut v, "bp-import", "Import...", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, theme, .ImportCustomBrush)
+                            studio_action_pill(mut v, pal, "bp-create", "+ From Sel/Layer", true, false, .CreateCustomBrush)
+                            studio_action_pill(mut v, pal, "bp-import", "Import...", false, false, .ImportCustomBrush)
                         }
                         if active_cb is .Some(_) {
                             v.row("bp-actions-2", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                                ui.kit.button(mut v, "bp-rename", "Rename current brush", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, fill: true }, theme, .StartRenameBrush)
-                                ui.kit.button(mut v, "bp-del", "Delete", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, theme, .DeleteCustomBrush)
+                                studio_action_pill(mut v, pal, "bp-rename", "Rename current brush", false, false, .StartRenameBrush)
+                                studio_action_pill(mut v, pal, "bp-del", "Delete", false, false, .DeleteCustomBrush)
                             }
                         }
                     }
@@ -4128,7 +4324,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         v.row("fp-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                             v.text("fp-title", "System Fonts (${app.sys_fonts.len()} installed)", text_style(mut v, 12.0, pal.text))
                             v.space()
-                            ui.kit.button(mut v, "fp-close", "x", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ToggleFontPicker)
+                            studio_stepper_btn(mut v, pal, "fp-close", "x", .ToggleFontPicker)
                         }
                         ui.kit.field(mut v, "fp-search", "Search fonts...", app.font_search, theme, |move c| .FontSearchChange(move c))
                         v.row("fp-builtins", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
@@ -4139,17 +4335,13 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         }
                         studio_hsep(mut v, pal, "fp-sep")
                         v.scroll("fp-scroll", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }, |mut v| {
-                            v.col("fp-list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.col("fp-list", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                                 let shown: u32 = 0u32
                                 for fi in 0u64..app.sys_fonts.len() {
                                     let fn_str: str = app.sys_fonts[fi].name.clone()
                                     if fquery == "" || str_contains_ci(fn_str, fquery) {
                                         let is_cur: bool = using_ttf && cur_fn == fn_str
-                                        ui.kit.button(mut v, "sys-font-${fi}", fn_str, ui.kit.ButtonStyle {
-                                            kind: if is_cur { .Primary } else { .Ghost },
-                                            size: .Sm,
-                                            fill: true,
-                                        }, theme, .SelectSystemFont(fi))
+                                        studio_menu_item(mut v, pal, "sys-font-${fi}", fn_str, if is_cur { "Active" } else { "" }, is_cur, .SelectSystemFont(fi))
                                         shown += 1u32
                                     }
                                 }
@@ -4388,6 +4580,7 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
         .CopyClipboard => { app.pending_io = .CopyClipboard },
         .PasteClipboard => { app.pending_io = .PasteClipboard },
         .NewFromPaste => { app.pending_io = .NewFromPaste },
+        .RecoverAutosave => { app.pending_io = .RecoverAutosave },
         .NewDialog => {
             apply(mut app.model, .NewDialog)
             sync_dialog_fields(mut app)
@@ -4813,6 +5006,21 @@ fn flush_pending_io(mut app: Shell) -> bool needs { std.sys.Fs, ui.desktop.Host 
         .NewFromPaste => { new_from_paste(mut app); true },
         .ImportBrush => { import_brush_file(mut app); true },
         .LoadSystemFont(idx) => { load_system_font_at(mut app, idx); true },
+        .RecoverAutosave => {
+            if (try std.sys.Fs.read(".vampix-autosave.vmpx")) is .Ok(raw) {
+                let _ = Model.try_open_bytes(mut app.model, raw.view_of(), ".vampix-autosave.vmpx")
+            } else {
+                app.model.status = "No autosave file found"
+            }
+            true
+        },
+    }
+    // Periodic crash-recovery autosave (Milestone 11)
+    let cur_rev: u64 = Model.revision(app.model)
+    if app.model.document.dirty && cur_rev >= app.autosave_rev + 8u64 {
+        app.autosave_rev = cur_rev
+        let auto_bytes: Vec<u8> = encode_vmpx(app.model.document, app.model.history, false)
+        let _ = try { std.sys.Fs.write(".vampix-autosave.vmpx", auto_bytes)?; true } catch { std.sys.IoError { .. } => false }
     }
     ran_io || saved_prefs
 }

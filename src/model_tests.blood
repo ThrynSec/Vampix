@@ -1052,7 +1052,7 @@ test "shape tool draws square circle and triangle layers with undo and tool orde
     let decoded: Vec<Tool> = decode_tool_order(encoded.view_of())
     assert decoded.len() == order.len()
     assert decoded[0] == order[0]
-    assert decoded[decoded.len() - 1u64] == Tool.Healing
+    assert decoded[decoded.len() - 1u64] == Tool.CopyPen
 }
 
 
@@ -1514,4 +1514,72 @@ test "custom brushes capture from layer stamp onto canvas persist round-trip and
     // Verify case-insensitive font search helper
     assert str_contains_ci("Segoe UI Semibold", "segoe")
     assert !str_contains_ci("Consolas", "arial")
+}
+
+
+test "milestone 12 stylus smoothing pressure rulers smart bucket lasso fill lsystems and qr card" {
+    let m = Model.init(Document.blank(64u32, 64u32))
+
+    // Stylus PulledString + ForceFade + SineWave script + Preset save
+    update(mut m, .SetStylusPosMode(.PulledString))
+    update(mut m, .ToggleForceFade)
+    update(mut m, .SetStylusPressureMode(.FixedValue))
+    update(mut m, .ToggleStylusInvertPressure)
+    update(mut m, .SetStylusScript(.SineWave))
+    update(mut m, .SaveStylusPreset)
+    assert Model.stylus_preset_count(m) == 5u64
+
+    // Straight ruler snapping with 100% accuracy keeps Y aligned to ruler center (32.0)
+    update(mut m, .SetRulerKind(.Straight))
+    let (rx, ry) = snap_point_to_ruler(Model.ruler_config(m), 50.0f32, 10.0f32, 10.0f32, 32.0f32)
+    assert rx > 49.0f32 && ry > 31.0f32 && ry < 33.0f32
+
+    // Lasso Fill fills enclosed polygon in one stroke, Lasso Eraser clears it
+    update(mut m, .SelectTool(.LassoFill))
+    update(mut m, .SetBrushColor(220u8, 60u8, 40u8, 255u8))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerMove(30i64, 10i64))
+    update(mut m, .PointerMove(30i64, 30i64))
+    update(mut m, .PointerMove(10i64, 30i64))
+    update(mut m, .PointerUp(10i64, 30i64))
+    let (fr, _, _, fa) = Document.sample_rgba(Model.document(m), 20u32, 20u32)
+    assert fr == 220u8 && fa == 255u8
+
+    // Smart Bucket Eraser Bucket turns connected red region directly into transparency
+    update(mut m, .SelectTool(.FloodFill))
+    update(mut m, .ToggleFillEraseBucket)
+    update(mut m, .PointerDown(20i64, 20i64))
+    update(mut m, .PointerUp(20i64, 20i64))
+    let (_, _, _, ea) = Document.sample_rgba(Model.document(m), 20u32, 20u32)
+    assert ea == 0u8
+
+    // L-System procedural tree + QR Share Card create new layers cleanly
+    update(mut m, .GenerateLSystem(.FractalTree))
+    update(mut m, .ExportBrushPaletteQr)
+    assert m.document.layers.len() == 3u64
+}
+
+
+test "milestone 11 tile diff copy on write delta and mipmap lod downsampling" {
+    let w: u32 = 256u32
+    let h: u32 = 256u32
+    let before: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let after: Vec<u8> = before.clone()
+    // Modify a single pixel inside tile (0, 0)
+    after[0] = 255u8; after[1] = 40u8; after[2] = 60u8; after[3] = 255u8
+
+    // Tile-diff captures only 1 of 16 tiles (16 KB vs 256 KB full layer!)
+    let diff: LayerTileDiff = capture_layer_tile_diff(before.view_of(), after.view_of(), w, h)
+    assert diff.patches.len() == 1u64
+    assert tile_diff_bytes(diff) == 64u64 * 64u64 * 4u64
+
+    // Applying tile-diff reconstructs the exact modified buffer
+    let recon: Vec<u8> = before.clone()
+    let rs = recon.slice_mut(0u64, recon.len())
+    apply_layer_tile_diff(diff, mut rs)
+    assert recon[0] == 255u8 && recon[3] == 255u8
+
+    // Mipmap 2x LOD downsampling halves dimensions cleanly
+    let (mw, mh, mip) = downsample_rgba_2x(recon.view_of(), w, h)
+    assert mw == 128u32 && mh == 128u32 && mip.len() == 128u64 * 128u64 * 4u64
 }

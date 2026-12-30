@@ -219,6 +219,9 @@ pub fn tool_tooltip_label(t: Tool) -> str {
         .DodgeBurn => "Dodge / Burn / Sponge (O)",
         .Clone => "Clone Stamp (S, Ctrl+Click to sample)",
         .Healing => "Healing / Inpainting Brush (J)",
+        .LassoFill => "Lasso Fill (One-stroke silhouette fill)",
+        .LassoEraser => "Lasso Eraser (One-stroke silhouette erase)",
+        .CopyPen => "Copy Pen (Freehand cutout to new layer)",
     }
 }
 
@@ -245,6 +248,9 @@ pub fn tool_hint_text(t: Tool) -> str {
         .DodgeBurn => "Drag to lighten (Dodge), darken (Burn), or desaturate (Sponge)  |  Switch mode above",
         .Clone => "Ctrl+Click (or first click) to set source point  |  Drag to clone pixels",
         .Healing => "Drag over blemishes or spots to heal using surrounding pixels",
+        .LassoFill => "Draw a freehand loop to instantly fill the enclosed shape with foreground color",
+        .LassoEraser => "Draw a freehand loop to instantly erase the enclosed shape to transparency",
+        .CopyPen => "Draw a freehand loop to copy the enclosed region onto a new layer",
     }
 }
 
@@ -268,6 +274,9 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             .Smudge | .BlurBrush => ui.Color.from_rgb(0x80cbc4u32, 1.0),
             .DodgeBurn => ui.Color.from_rgb(0xffd54fu32, 1.0),
             .Clone | .Healing => ui.Color.from_rgb(0xffab91u32, 1.0),
+            .LassoFill => ui.Color.from_rgb(0x81c784u32, 1.0),
+            .LassoEraser => ui.Color.from_rgb(0xf48fb1u32, 1.0),
+            .CopyPen => ui.Color.from_rgb(0x4fc3f7u32, 1.0),
         }
     }
     let st = ui.canvas.StrokeStyle { width: 1.7f32 * s, ink, caps: ui.CAP_ROUND }
@@ -441,6 +450,25 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             c.line(ui.canvas.Pt.new(12.5f32 * s, 4.8f32 * s), ui.canvas.Pt.new(15.2f32 * s, 7.5f32 * s), st)
             c.line(ui.canvas.Pt.new(8.5f32 * s, 8.5f32 * s), ui.canvas.Pt.new(11.5f32 * s, 11.5f32 * s), thin)
         },
+        .LassoFill => {
+            // Solid filled lasso loop
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 8.5f32 * s), 5.2f32 * s, 0.0f32, 6.2831853f32, st)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 8.5f32 * s), ui.canvas.Pt.new(12.5f32 * s, 8.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 6.0f32 * s), ui.canvas.Pt.new(10.0f32 * s, 11.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 14.0f32 * s), ui.canvas.Pt.new(11.5f32 * s, 17.0f32 * s), thin)
+        },
+        .LassoEraser => {
+            // Dashed lasso loop with cross
+            let dash = ui.canvas.StrokeStyle { width: 1.6f32 * s, ink, dash_period: 4.0f32 * s, dash_duty: 0.55f32, caps: ui.CAP_DASH }
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 9.0f32 * s), 5.2f32 * s, 0.0f32, 6.2831853f32, dash)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 6.5f32 * s), ui.canvas.Pt.new(12.5f32 * s, 11.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 6.5f32 * s), ui.canvas.Pt.new(7.5f32 * s, 11.5f32 * s), thin)
+        },
+        .CopyPen => {
+            // Overlapping double loops
+            c.arc(ui.canvas.Pt.new(8.0f32 * s, 8.5f32 * s), 4.2f32 * s, 0.0f32, 6.2831853f32, thin)
+            c.arc(ui.canvas.Pt.new(12.0f32 * s, 11.5f32 * s), 4.2f32 * s, 0.0f32, 6.2831853f32, st)
+        },
     }
 }
 
@@ -494,6 +522,9 @@ pub fn default_tool_order() -> Vec<Tool> {
     out.push(.DodgeBurn)
     out.push(.Clone)
     out.push(.Healing)
+    out.push(.LassoFill)
+    out.push(.LassoEraser)
+    out.push(.CopyPen)
     out
 }
 
@@ -504,7 +535,7 @@ pub fn tool_to_byte(t: Tool) -> u8 {
         .SelectionBrush => 9u8, .FloodSelect => 10u8, .ColorPicker => 11u8,
         .Text => 12u8, .Shape => 13u8, .FloodFill => 14u8, .Gradient => 15u8,
         .Smudge => 16u8, .BlurBrush => 17u8, .DodgeBurn => 18u8, .Clone => 19u8, .Healing => 20u8,
-        .Pen => 21u8,
+        .Pen => 21u8, .LassoFill => 22u8, .LassoEraser => 23u8, .CopyPen => 24u8,
     }
 }
 
@@ -515,7 +546,8 @@ pub fn byte_to_tool(b: u8) -> Option<Tool> {
         9u8 => .Some(.SelectionBrush), 10u8 => .Some(.FloodSelect), 11u8 => .Some(.ColorPicker),
         12u8 => .Some(.Text), 13u8 => .Some(.Shape), 14u8 => .Some(.FloodFill), 15u8 => .Some(.Gradient),
         16u8 => .Some(.Smudge), 17u8 => .Some(.BlurBrush), 18u8 => .Some(.DodgeBurn),
-        19u8 => .Some(.Clone), 20u8 => .Some(.Healing), 21u8 => .Some(.Pen), _ => .None,
+        19u8 => .Some(.Clone), 20u8 => .Some(.Healing), 21u8 => .Some(.Pen),
+        22u8 => .Some(.LassoFill), 23u8 => .Some(.LassoEraser), 24u8 => .Some(.CopyPen), _ => .None,
     }
 }
 
