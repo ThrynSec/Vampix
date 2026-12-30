@@ -1,0 +1,523 @@
+/// Milestone 5: Non-destructive Layer Compositor, 32 Blend Modes, Masks, Blend Ranges & 10 Layer FX.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum BitDepth {
+    Bits8,
+    Bits16,
+    Bits32Linear,
+}
+
+pub fn bit_depth_name(d: BitDepth) -> str {
+    match d {
+        .Bits8 => "RGBA/8",
+        .Bits16 => "RGBA/16",
+        .Bits32Linear => "RGBA/32 (HDR)",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum LayerKind {
+    Pixel,
+    Group,
+    Fill,
+    Adjustment,
+    LiveFilter,
+}
+
+@derive(Eq, Show, Copy)
+pub enum LiveMaskKind {
+    None,
+    LuminosityRange,
+    HueRange,
+}
+
+@derive(Eq, Show, Copy)
+pub enum BlendMode {
+    Normal,
+    Dissolve,
+    Darken,
+    DarkerColor,
+    Multiply,
+    ColorBurn,
+    LinearBurn,
+    Lighten,
+    LighterColor,
+    Screen,
+    ColorDodge,
+    LinearDodge,
+    Overlay,
+    SoftLight,
+    HardLight,
+    VividLight,
+    LinearLight,
+    PinLight,
+    HardMix,
+    Difference,
+    Exclusion,
+    Subtract,
+    Divide,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    Erase,
+    ContrastNegate,
+    Reflect,
+    Glow,
+    Average,
+}
+
+pub fn blend_mode_name(m: BlendMode) -> str {
+    match m {
+        .Normal => "Normal",
+        .Dissolve => "Dissolve",
+        .Darken => "Darken",
+        .DarkerColor => "Darker Color",
+        .Multiply => "Multiply",
+        .ColorBurn => "Color Burn",
+        .LinearBurn => "Linear Burn",
+        .Lighten => "Lighten",
+        .LighterColor => "Lighter Color",
+        .Screen => "Screen",
+        .ColorDodge => "Color Dodge",
+        .LinearDodge => "Linear Dodge (Add)",
+        .Overlay => "Overlay",
+        .SoftLight => "Soft Light",
+        .HardLight => "Hard Light",
+        .VividLight => "Vivid Light",
+        .LinearLight => "Linear Light",
+        .PinLight => "Pin Light",
+        .HardMix => "Hard Mix",
+        .Difference => "Difference",
+        .Exclusion => "Exclusion",
+        .Subtract => "Subtract",
+        .Divide => "Divide",
+        .Hue => "Hue",
+        .Saturation => "Saturation",
+        .Color => "Color",
+        .Luminosity => "Luminosity",
+        .Erase => "Erase",
+        .ContrastNegate => "Contrast Negate",
+        .Reflect => "Reflect",
+        .Glow => "Glow",
+        .Average => "Average",
+    }
+}
+
+pub fn all_blend_modes() -> [BlendMode; 32] {
+    [
+        .Normal, .Dissolve, .Darken, .DarkerColor, .Multiply, .ColorBurn, .LinearBurn,
+        .Lighten, .LighterColor, .Screen, .ColorDodge, .LinearDodge, .Overlay, .SoftLight,
+        .HardLight, .VividLight, .LinearLight, .PinLight, .HardMix, .Difference, .Exclusion,
+        .Subtract, .Divide, .Hue, .Saturation, .Color, .Luminosity, .Erase,
+        .ContrastNegate, .Reflect, .Glow, .Average,
+    ]
+}
+
+pub fn blend_mode_step(cur: BlendMode, delta: i32) -> BlendMode {
+    let modes: [BlendMode; 32] = all_blend_modes()
+    let idx: i64 = 0i64
+    for i in 0u64..32u64 {
+        if modes[i] == cur { idx = i.to_i64(); break }
+    }
+    let next: i64 = (idx + delta.to_i64() + 32i64) % 32i64
+    modes[next.to_u64()]
+}
+
+@derive(Eq, Show, Copy)
+pub struct LayerFx {
+    enabled: bool = false,
+    blur_radius: u32 = 0u32,
+    outer_shadow: bool = false,
+    shadow_dx: i32 = 4i32,
+    shadow_dy: i32 = 4i32,
+    shadow_blur: u32 = 4u32,
+    shadow_opacity: u8 = 160u8,
+    inner_shadow: bool = false,
+    outer_glow: bool = false,
+    glow_radius: u32 = 4u32,
+    glow_r: u8 = 255u8,
+    glow_g: u8 = 190u8,
+    glow_b: u8 = 60u8,
+    inner_glow: bool = false,
+    outline: bool = false,
+    outline_w: u32 = 2u32,
+    outline_r: u8 = 215u8,
+    outline_g: u8 = 38u8,
+    outline_b: u8 = 61u8,
+    bevel_3d: bool = false,
+    color_overlay: bool = false,
+    overlay_r: u8 = 215u8,
+    overlay_g: u8 = 38u8,
+    overlay_b: u8 = 61u8,
+    overlay_a: u8 = 180u8,
+    grad_overlay: bool = false,
+    fill_opacity: u8 = 255u8,
+}
+
+pub fn LayerFx.default() -> LayerFx {
+    LayerFx {}
+}
+
+pub fn LayerFx.has_any(fx: LayerFx) -> bool {
+    fx.enabled && (
+        fx.blur_radius > 0u32 || fx.outer_shadow || fx.inner_shadow
+        || fx.outer_glow || fx.inner_glow || fx.outline
+        || fx.bevel_3d || fx.color_overlay || fx.grad_overlay
+        || fx.fill_opacity < 255u8
+    )
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+priv fn lum_f32(r: f32, g: f32, b: f32) -> f32 {
+    0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+}
+
+priv fn sat_f32(r: f32, g: f32, b: f32) -> f32 {
+    let mx: f32 = if r > g { if r > b { r } else { b } } else { if g > b { g } else { b } }
+    let mn: f32 = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+    mx - mn
+}
+
+priv fn clip_color(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let l: f32 = lum_f32(r, g, b)
+    let mn: f32 = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+    let mx: f32 = if r > g { if r > b { r } else { b } } else { if g > b { g } else { b } }
+    let rr: f32 = r
+    let gg: f32 = g
+    let bb: f32 = b
+    if mn < 0.0f32 && l > mn {
+        let f: f32 = l / (l - mn)
+        rr = l + (rr - l) * f
+        gg = l + (gg - l) * f
+        bb = l + (bb - l) * f
+    }
+    if mx > 1.0f32 && mx > l {
+        let f: f32 = (1.0f32 - l) / (mx - l)
+        rr = l + (rr - l) * f
+        gg = l + (gg - l) * f
+        bb = l + (bb - l) * f
+    }
+    (clamp01(rr), clamp01(gg), clamp01(bb))
+}
+
+priv fn set_lum(r: f32, g: f32, b: f32, target_l: f32) -> (f32, f32, f32) {
+    let d: f32 = target_l - lum_f32(r, g, b)
+    clip_color(r + d, g + d, b + d)
+}
+
+priv fn set_sat(r: f32, g: f32, b: f32, target_s: f32) -> (f32, f32, f32) {
+    let cur_s: f32 = sat_f32(r, g, b)
+    if cur_s <= 0.0001f32 {
+        return (0.0f32, 0.0f32, 0.0f32)
+    }
+    let mn: f32 = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+    let scale: f32 = target_s / cur_s
+    ((r - mn) * scale, (g - mn) * scale, (b - mn) * scale)
+}
+
+priv fn blend_chan(mode: BlendMode, s: f32, d: f32) -> f32 {
+    match mode {
+        .Normal | .Dissolve | .Erase => s,
+        .Darken => if s < d { s } else { d },
+        .Multiply => s * d,
+        .ColorBurn => if s <= 0.0001f32 { 0.0f32 } else { clamp01(1.0f32 - (1.0f32 - d) / s) },
+        .LinearBurn => clamp01(s + d - 1.0f32),
+        .Lighten => if s > d { s } else { d },
+        .Screen => 1.0f32 - (1.0f32 - s) * (1.0f32 - d),
+        .ColorDodge => if s >= 0.9999f32 { 1.0f32 } else { clamp01(d / (1.0f32 - s)) },
+        .LinearDodge => clamp01(s + d),
+        .Overlay => if d < 0.5f32 { 2.0f32 * s * d } else { 1.0f32 - 2.0f32 * (1.0f32 - s) * (1.0f32 - d) },
+        .SoftLight => (1.0f32 - 2.0f32 * s) * d * d + 2.0f32 * s * d,
+        .HardLight => if s < 0.5f32 { 2.0f32 * s * d } else { 1.0f32 - 2.0f32 * (1.0f32 - s) * (1.0f32 - d) },
+        .VividLight => {
+            if s < 0.5f32 {
+                let s2: f32 = 2.0f32 * s
+                if s2 <= 0.0001f32 { 0.0f32 } else { clamp01(1.0f32 - (1.0f32 - d) / s2) }
+            } else {
+                let s2: f32 = 2.0f32 * (1.0f32 - s)
+                if s2 <= 0.0001f32 { 1.0f32 } else { clamp01(d / s2) }
+            }
+        },
+        .LinearLight => clamp01(d + 2.0f32 * s - 1.0f32),
+        .PinLight => {
+            if s < 0.5f32 {
+                let s2: f32 = 2.0f32 * s
+                if d < s2 { d } else { s2 }
+            } else {
+                let s2: f32 = 2.0f32 * (s - 0.5f32)
+                if d > s2 { d } else { s2 }
+            }
+        },
+        .HardMix => if s + d >= 1.0f32 { 1.0f32 } else { 0.0f32 },
+        .Difference => { let diff: f32 = d - s; if diff < 0.0f32 { -diff } else { diff } },
+        .Exclusion => s + d - 2.0f32 * s * d,
+        .Subtract => clamp01(d - s),
+        .Divide => if s <= 0.0001f32 { 1.0f32 } else { clamp01(d / s) },
+        .ContrastNegate => if d < 0.5f32 { 1.0f32 - s } else { s },
+        .Reflect => if s >= 0.9999f32 { 1.0f32 } else { clamp01((d * d) / (1.0f32 - s)) },
+        .Glow => if d >= 0.9999f32 { 1.0f32 } else { clamp01((s * s) / (1.0f32 - d)) },
+        .Average => (s + d) * 0.5f32,
+        _ => s,
+    }
+}
+
+/// Evaluates any of the 32 Affinity Photo 2 blend modes on normalized `[0, 1]` RGB triples.
+pub fn blend_rgb(mode: BlendMode, sr: f32, sg: f32, sb: f32, dr: f32, dg: f32, db: f32) -> (f32, f32, f32) {
+    match mode {
+        .DarkerColor => if lum_f32(sr, sg, sb) < lum_f32(dr, dg, db) { (sr, sg, sb) } else { (dr, dg, db) },
+        .LighterColor => if lum_f32(sr, sg, sb) > lum_f32(dr, dg, db) { (sr, sg, sb) } else { (dr, dg, db) },
+        .Hue => {
+            let (tr, tg, tb) = set_sat(sr, sg, sb, sat_f32(dr, dg, db))
+            set_lum(tr, tg, tb, lum_f32(dr, dg, db))
+        },
+        .Saturation => {
+            let (tr, tg, tb) = set_sat(dr, dg, db, sat_f32(sr, sg, sb))
+            set_lum(tr, tg, tb, lum_f32(dr, dg, db))
+        },
+        .Color => set_lum(sr, sg, sb, lum_f32(dr, dg, db)),
+        .Luminosity => set_lum(dr, dg, db, lum_f32(sr, sg, sb)),
+        _ => (blend_chan(mode, sr, dr), blend_chan(mode, sg, dg), blend_chan(mode, sb, db)),
+    }
+}
+
+/// Deterministic pseudo-random byte for Dissolve blend mode.
+@overflow(wrap)
+pub fn dissolve_hash(x: u32, y: u32) -> u8 {
+    let v: u32 = (x * 73856093u32) ^ (y * 19349663u32)
+    let m: u32 = ((v >> 8u32) ^ v) * 2654435761u32
+    (m & 255u32).to_u8()
+}
+
+/// Evaluates non-destructive Layer FX (Color Overlay, Gradient Overlay, Outline, Outer Shadow, Outer Glow, Bevel, Blur)
+/// onto a temporary RGBA buffer for compositing.
+pub fn evaluate_layer_fx_rgba(
+    src_px: [u8],
+    w: u32,
+    h: u32,
+    fx: LayerFx,
+) -> Vec<u8> {
+    let total: u64 = w.to_u64() * h.to_u64()
+    let out: Vec<u8> = Vec.filled(total * 4u64, 0u8)
+    for i in 0u64..(total * 4u64) {
+        if i < src_px.len() { out[i] = src_px[i] }
+    }
+    if !LayerFx.has_any(fx) || w == 0u32 || h == 0u32 { return out }
+
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+
+    // 1. Fill Opacity
+    if fx.fill_opacity < 255u8 {
+        let fo: u32 = fx.fill_opacity.to_u32()
+        for i in 0u64..total {
+            let off: u64 = i * 4u64 + 3u64
+            out[off] = ((out[off].to_u32() * fo + 127u32) / 255u32).to_u8()
+        }
+    }
+
+    // 2. Color Overlay & Gradient Overlay
+    if fx.color_overlay {
+        let oa: u32 = fx.overlay_a.to_u32()
+        let inv: u32 = 255u32 - oa
+        for i in 0u64..total {
+            let off: u64 = i * 4u64
+            if out[off + 3u64] > 0u8 {
+                out[off] = ((out[off].to_u32() * inv + fx.overlay_r.to_u32() * oa + 127u32) / 255u32).to_u8()
+                out[off + 1u64] = ((out[off + 1u64].to_u32() * inv + fx.overlay_g.to_u32() * oa + 127u32) / 255u32).to_u8()
+                out[off + 2u64] = ((out[off + 2u64].to_u32() * inv + fx.overlay_b.to_u32() * oa + 127u32) / 255u32).to_u8()
+            }
+        }
+    }
+    if fx.grad_overlay {
+        for y in 0u32..h {
+            let t: f32 = if h > 1u32 { y.to_f32() / (h - 1u32).to_f32() } else { 0.0f32 }
+            let gr: u32 = (fx.overlay_r.to_u64().to_f32() * (1.0f32 - t) + 240.0f32 * t).to_i64().to_u32()
+            let gg: u32 = (fx.overlay_g.to_u64().to_f32() * (1.0f32 - t) + 240.0f32 * t).to_i64().to_u32()
+            let gb: u32 = (fx.overlay_b.to_u64().to_f32() * (1.0f32 - t) + 245.0f32 * t).to_i64().to_u32()
+            let row: u64 = y.to_u64() * w.to_u64()
+            for x in 0u32..w {
+                let off: u64 = (row + x.to_u64()) * 4u64
+                if out[off + 3u64] > 0u8 {
+                    out[off] = ((out[off].to_u32() + gr) / 2u32).to_u8()
+                    out[off + 1u64] = ((out[off + 1u64].to_u32() + gg) / 2u32).to_u8()
+                    out[off + 2u64] = ((out[off + 2u64].to_u32() + gb) / 2u32).to_u8()
+                }
+            }
+        }
+    }
+
+    // 3. Bevel / 3D Emboss & Inner Shadow / Inner Glow
+    if fx.bevel_3d || fx.inner_shadow || fx.inner_glow {
+        let base_a: Vec<u8> = Vec.filled(total, 0u8)
+        for i in 0u64..total { base_a[i] = out[i * 4u64 + 3u64] }
+        for y in 0i64..hi {
+            for x in 0i64..wi {
+                let idx: u64 = (y * wi + x).to_u64()
+                if base_a[idx] < 16u8 { continue }
+                let off: u64 = idx * 4u64
+                let a_tl: i64 = if x > 0i64 && y > 0i64 { base_a[((y - 1i64) * wi + (x - 1i64)).to_u64()].to_i64() } else { 0i64 }
+                let a_br: i64 = if x + 1i64 < wi && y + 1i64 < hi { base_a[((y + 1i64) * wi + (x + 1i64)).to_u64()].to_i64() } else { 0i64 }
+                if fx.bevel_3d {
+                    let delta: i64 = (a_br - a_tl) / 3i64
+                    for c in 0u64..3u64 {
+                        let v: i64 = out[off + c].to_i64() + delta
+                        out[off + c] = if v < 0i64 { 0u8 } else if v > 255i64 { 255u8 } else { v.to_u8() }
+                    }
+                }
+                if fx.inner_shadow && a_tl < 128i64 {
+                    out[off] = (out[off].to_u32() * 140u32 / 255u32).to_u8()
+                    out[off + 1u64] = (out[off + 1u64].to_u32() * 140u32 / 255u32).to_u8()
+                    out[off + 2u64] = (out[off + 2u64].to_u32() * 140u32 / 255u32).to_u8()
+                }
+                if fx.inner_glow && (a_tl < 128i64 || a_br < 128i64) {
+                    out[off] = ((out[off].to_u32() + fx.glow_r.to_u32()) / 2u32).to_u8()
+                    out[off + 1u64] = ((out[off + 1u64].to_u32() + fx.glow_g.to_u32()) / 2u32).to_u8()
+                    out[off + 2u64] = ((out[off + 2u64].to_u32() + fx.glow_b.to_u32()) / 2u32).to_u8()
+                }
+            }
+        }
+    }
+
+    // 4. Outline / Outer Shadow / Outer Glow (painted behind original pixels)
+    if fx.outline || fx.outer_shadow || fx.outer_glow {
+        let fg_copy: Vec<u8> = out.clone()
+        let max_r: i64 = 1i64
+        if fx.outline && fx.outline_w.to_i64() > max_r { max_r = fx.outline_w.to_i64() }
+        if fx.outer_glow && fx.glow_radius.to_i64() > max_r { max_r = fx.glow_radius.to_i64() }
+        let clamped_r: i64 = if max_r > 8i64 { 8i64 } else { max_r }
+        for y in 0i64..hi {
+            for x in 0i64..wi {
+                let off: u64 = (y * wi + x).to_u64() * 4u64
+                if fg_copy[off + 3u64] >= 250u8 { continue }
+                let bg_r: u32 = 0u32
+                let bg_g: u32 = 0u32
+                let bg_b: u32 = 0u32
+                let bg_a: u32 = 0u32
+                if fx.outer_shadow {
+                    let sx: i64 = x - fx.shadow_dx.to_i64()
+                    let sy: i64 = y - fx.shadow_dy.to_i64()
+                    if sx >= 0i64 && sy >= 0i64 && sx < wi && sy < hi {
+                        let sa: u32 = fg_copy[(sy * wi + sx).to_u64() * 4u64 + 3u64].to_u32()
+                        let sh_a: u32 = (sa * fx.shadow_opacity.to_u32() + 127u32) / 255u32
+                        if sh_a > bg_a { bg_r = 10u32; bg_g = 10u32; bg_b = 14u32; bg_a = sh_a }
+                    }
+                }
+                if fx.outline || fx.outer_glow {
+                    let hit_d2: i64 = 99999i64
+                    let ow: i64 = if fx.outline { fx.outline_w.to_i64() } else { 0i64 }
+                    let gr: i64 = if fx.outer_glow { fx.glow_radius.to_i64() } else { 0i64 }
+                    for dy in (-clamped_r)..=clamped_r {
+                        let ny: i64 = y + dy
+                        if ny < 0i64 || ny >= hi { continue }
+                        for dx in (-clamped_r)..=clamped_r {
+                            let nx: i64 = x + dx
+                            if nx < 0i64 || nx >= wi { continue }
+                            let d2: i64 = dx * dx + dy * dy
+                            if d2 < hit_d2 && fg_copy[(ny * wi + nx).to_u64() * 4u64 + 3u64] > 128u8 {
+                                hit_d2 = d2
+                            }
+                        }
+                    }
+                    if fx.outline && hit_d2 <= ow * ow {
+                        bg_r = fx.outline_r.to_u32()
+                        bg_g = fx.outline_g.to_u32()
+                        bg_b = fx.outline_b.to_u32()
+                        bg_a = 255u32
+                    } else if fx.outer_glow && hit_d2 <= gr * gr && gr > 0i64 {
+                        let dist: f32 = std.f32.sqrt(hit_d2.to_f32())
+                        let t: f32 = 1.0f32 - dist / (gr.to_f32() + 0.5f32)
+                        let ga: u32 = if t > 0.0f32 { (t * 210.0f32).to_i64().to_u32() } else { 0u32 }
+                        if ga > bg_a {
+                            bg_r = fx.glow_r.to_u32()
+                            bg_g = fx.glow_g.to_u32()
+                            bg_b = fx.glow_b.to_u32()
+                            bg_a = ga
+                        }
+                    }
+                }
+                if bg_a > 0u32 {
+                    let fa: u32 = fg_copy[off + 3u64].to_u32()
+                    let inv: u32 = 255u32 - fa
+                    let oa: u32 = fa + (bg_a * inv + 127u32) / 255u32
+                    if oa > 0u32 {
+                        let brem: u32 = (bg_a * inv + 127u32) / 255u32
+                        out[off] = ((fg_copy[off].to_u32() * fa + bg_r * brem) / oa).to_u8()
+                        out[off + 1u64] = ((fg_copy[off + 1u64].to_u32() * fa + bg_g * brem) / oa).to_u8()
+                        out[off + 2u64] = ((fg_copy[off + 2u64].to_u32() * fa + bg_b * brem) / oa).to_u8()
+                        out[off + 3u64] = if oa > 255u32 { 255u8 } else { oa.to_u8() }
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Gaussian Blur FX
+    if fx.blur_radius > 0u32 {
+        let s = out.slice_mut(0u64, total * 4u64)
+        apply_separable_box_blur_rgba(mut s, w, h, fx.blur_radius)
+    }
+    out
+}
+
+/// Fast separable box blur (2 passes approximate Gaussian) used by Layer FX and Live Filters.
+pub fn apply_separable_box_blur_rgba(mut rgba: [u8], w: u32, h: u32, radius: u32) {
+    if radius == 0u32 || w == 0u32 || h == 0u32 { return }
+    let r: i64 = if radius > 24u32 { 24i64 } else { radius.to_i64() }
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    let total: u64 = w.to_u64() * h.to_u64() * 4u64
+    let tmp: Vec<u8> = Vec.filled(total, 0u8)
+
+    for pass in 0u32..2u32 {
+        let _ = pass
+        // Horizontal pass -> tmp
+        for y in 0i64..hi {
+            let row: u64 = (y * wi).to_u64()
+            for x in 0i64..wi {
+                let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let sa: u64 = 0u64
+                let cnt: u64 = 0u64
+                for dx in (-r)..=r {
+                    let sx: i64 = if x + dx < 0i64 { 0i64 } else if x + dx >= wi { wi - 1i64 } else { x + dx }
+                    let off: u64 = (row + sx.to_u64()) * 4u64
+                    sr += rgba[off].to_u64()
+                    sg += rgba[off + 1u64].to_u64()
+                    sb += rgba[off + 2u64].to_u64()
+                    sa += rgba[off + 3u64].to_u64()
+                    cnt += 1u64
+                }
+                let doff: u64 = (row + x.to_u64()) * 4u64
+                tmp[doff] = (sr / cnt).to_u8()
+                tmp[doff + 1u64] = (sg / cnt).to_u8()
+                tmp[doff + 2u64] = (sb / cnt).to_u8()
+                tmp[doff + 3u64] = (sa / cnt).to_u8()
+            }
+        }
+        // Vertical pass -> rgba
+        for y in 0i64..hi {
+            let row: u64 = (y * wi).to_u64()
+            for x in 0i64..wi {
+                let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let sa: u64 = 0u64
+                let cnt: u64 = 0u64
+                for dy in (-r)..=r {
+                    let sy: i64 = if y + dy < 0i64 { 0i64 } else if y + dy >= hi { hi - 1i64 } else { y + dy }
+                    let off: u64 = (sy.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+                    sr += tmp[off].to_u64()
+                    sg += tmp[off + 1u64].to_u64()
+                    sb += tmp[off + 2u64].to_u64()
+                    sa += tmp[off + 3u64].to_u64()
+                    cnt += 1u64
+                }
+                let doff: u64 = (row + x.to_u64()) * 4u64
+                rgba[doff] = (sr / cnt).to_u8()
+                rgba[doff + 1u64] = (sg / cnt).to_u8()
+                rgba[doff + 2u64] = (sb / cnt).to_u8()
+                rgba[doff + 3u64] = (sa / cnt).to_u8()
+            }
+        }
+    }
+}

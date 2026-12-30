@@ -1,0 +1,357 @@
+/// Milestone 6: All 23 Non-Destructive Adjustment Layers & Live Histogram Scope Engine.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum AdjustmentKind {
+    Levels,
+    WhiteBalance,
+    Hsl,
+    Recolor,
+    BlackAndWhite,
+    BrightnessContrast,
+    Posterize,
+    Vibrance,
+    Exposure,
+    ShadowsHighlights,
+    Threshold,
+    Curves,
+    ChannelMixer,
+    GradientMap,
+    SelectiveColor,
+    ColorBalance,
+    Invert,
+    SoftProof,
+    Lut3d,
+    LensFilter,
+    SplitToning,
+    Ocio,
+    ProceduralTexture,
+}
+
+pub fn adjustment_name(k: AdjustmentKind) -> str {
+    match k {
+        .Levels => "Levels",
+        .WhiteBalance => "White Balance",
+        .Hsl => "HSL",
+        .Recolor => "Recolor",
+        .BlackAndWhite => "Black & White",
+        .BrightnessContrast => "Brightness / Contrast",
+        .Posterize => "Posterize",
+        .Vibrance => "Vibrance",
+        .Exposure => "Exposure",
+        .ShadowsHighlights => "Shadows / Highlights",
+        .Threshold => "Threshold",
+        .Curves => "Curves",
+        .ChannelMixer => "Channel Mixer",
+        .GradientMap => "Gradient Map",
+        .SelectiveColor => "Selective Color",
+        .ColorBalance => "Color Balance",
+        .Invert => "Invert",
+        .SoftProof => "Soft Proof",
+        .Lut3d => "3D LUT",
+        .LensFilter => "Lens Filter",
+        .SplitToning => "Split Toning",
+        .Ocio => "OCIO Filmic",
+        .ProceduralTexture => "Procedural Texture",
+    }
+}
+
+@derive(Show, Copy)
+pub struct AdjustmentParams {
+    kind: AdjustmentKind,
+    p1: f32 = 0.0f32,
+    p2: f32 = 0.0f32,
+    p3: f32 = 0.0f32,
+}
+
+pub fn default_adjustment(k: AdjustmentKind) -> AdjustmentParams {
+    match k {
+        .Levels => AdjustmentParams { kind: k, p1: 0.0f32, p2: 1.0f32, p3: 1.0f32 },
+        .WhiteBalance => AdjustmentParams { kind: k, p1: 0.15f32, p2: 0.0f32, p3: 0.0f32 },
+        .Hsl => AdjustmentParams { kind: k, p1: 0.0f32, p2: 0.25f32, p3: 0.0f32 },
+        .Recolor => AdjustmentParams { kind: k, p1: 350.0f32, p2: 0.7f32, p3: 0.0f32 },
+        .BlackAndWhite => AdjustmentParams { kind: k, p1: 0.30f32, p2: 0.59f32, p3: 0.11f32 },
+        .BrightnessContrast => AdjustmentParams { kind: k, p1: 0.1f32, p2: 0.2f32, p3: 0.0f32 },
+        .Posterize => AdjustmentParams { kind: k, p1: 4.0f32, p2: 0.0f32, p3: 0.0f32 },
+        .Vibrance => AdjustmentParams { kind: k, p1: 0.4f32, p2: 0.1f32, p3: 0.0f32 },
+        .Exposure => AdjustmentParams { kind: k, p1: 0.5f32, p2: 0.0f32, p3: 1.0f32 },
+        .ShadowsHighlights => AdjustmentParams { kind: k, p1: 0.3f32, p2: -0.2f32, p3: 0.0f32 },
+        .Threshold => AdjustmentParams { kind: k, p1: 0.5f32, p2: 0.0f32, p3: 0.0f32 },
+        .Curves => AdjustmentParams { kind: k, p1: 0.25f32, p2: 0.5f32, p3: 0.75f32 },
+        .ChannelMixer => AdjustmentParams { kind: k, p1: 1.0f32, p2: 1.0f32, p3: 1.0f32 },
+        .GradientMap => AdjustmentParams { kind: k, p1: 0.0f32, p2: 0.5f32, p3: 1.0f32 },
+        .SelectiveColor => AdjustmentParams { kind: k, p1: 0.15f32, p2: 0.0f32, p3: -0.1f32 },
+        .ColorBalance => AdjustmentParams { kind: k, p1: 0.12f32, p2: 0.0f32, p3: -0.12f32 },
+        .Invert => AdjustmentParams { kind: k, p1: 1.0f32, p2: 0.0f32, p3: 0.0f32 },
+        .SoftProof => AdjustmentParams { kind: k, p1: 0.85f32, p2: 0.0f32, p3: 0.0f32 },
+        .Lut3d => AdjustmentParams { kind: k, p1: 0.6f32, p2: 0.0f32, p3: 0.0f32 },
+        .LensFilter => AdjustmentParams { kind: k, p1: 0.35f32, p2: 240.0f32, p3: 140.0f32 },
+        .SplitToning => AdjustmentParams { kind: k, p1: 0.25f32, p2: 0.25f32, p3: 0.5f32 },
+        .Ocio => AdjustmentParams { kind: k, p1: 1.0f32, p2: 0.0f32, p3: 0.0f32 },
+        .ProceduralTexture => AdjustmentParams { kind: k, p1: 0.08f32, p2: 0.5f32, p3: 0.0f32 },
+    }
+}
+
+priv fn adj_clamp01(v: f32) -> f32 {
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+priv fn rgb_to_hsl_f32(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let mx: f32 = if r > g { if r > b { r } else { b } } else { if g > b { g } else { b } }
+    let mn: f32 = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+    let l: f32 = (mx + mn) * 0.5f32
+    let d: f32 = mx - mn
+    if d <= 0.0001f32 { return (0.0f32, 0.0f32, l) }
+    let s: f32 = if l > 0.5f32 { d / (2.0f32 - mx - mn) } else { d / (mx + mn) }
+    let h_raw: f32 = if mx == r {
+        (g - b) / d + (if g < b { 6.0f32 } else { 0.0f32 })
+    } else if mx == g {
+        (b - r) / d + 2.0f32
+    } else {
+        (r - g) / d + 4.0f32
+    }
+    (h_raw * 60.0f32, s, l)
+}
+
+priv fn hue_to_rgb_c(p: f32, q: f32, t_in: f32) -> f32 {
+    let t: f32 = t_in
+    if t < 0.0f32 { t += 1.0f32 }
+    if t > 1.0f32 { t -= 1.0f32 }
+    if t < 0.16666667f32 { return p + (q - p) * 6.0f32 * t }
+    if t < 0.5f32 { return q }
+    if t < 0.66666667f32 { return p + (q - p) * (0.66666667f32 - t) * 6.0f32 }
+    p
+}
+
+priv fn hsl_to_rgb_f32(h_deg: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s <= 0.0001f32 { return (l, l, l) }
+    let h: f32 = ((h_deg % 360.0f32) + 360.0f32) % 360.0f32 / 360.0f32
+    let q: f32 = if l < 0.5f32 { l * (1.0f32 + s) } else { l + s - l * s }
+    let p: f32 = 2.0f32 * l - q
+    (hue_to_rgb_c(p, q, h + 0.33333334f32), hue_to_rgb_c(p, q, h), hue_to_rgb_c(p, q, h - 0.33333334f32))
+}
+
+priv fn aces_tonemap(x: f32) -> f32 {
+    let a: f32 = 2.51f32
+    let b: f32 = 0.03f32
+    let c: f32 = 2.43f32
+    let d: f32 = 0.59f32
+    let e: f32 = 0.14f32
+    adj_clamp01((x * (a * x + b)) / (x * (c * x + d) + e))
+}
+
+/// Evaluates any of the 23 non-destructive Adjustment Layers over an RGBA8 buffer (in place).
+pub fn apply_adjustment_rgba(adj: AdjustmentParams, mut rgba: [u8], w: u32, h: u32, opacity: u8) {
+    if opacity == 0u8 || w == 0u32 || h == 0u32 { return }
+    let op_f: f32 = opacity.to_u64().to_f32() / 255.0f32
+    let inv_op: f32 = 1.0f32 - op_f
+    for y in 0u32..h {
+        let row: u64 = y.to_u64() * w.to_u64()
+        for x in 0u32..w {
+            let off: u64 = (row + x.to_u64()) * 4u64
+            let a_u8: u8 = rgba[off + 3u64]
+            if a_u8 == 0u8 && adj.kind != .ProceduralTexture { continue }
+            let r: f32 = rgba[off].to_u64().to_f32() / 255.0f32
+            let g: f32 = rgba[off + 1u64].to_u64().to_f32() / 255.0f32
+            let b: f32 = rgba[off + 2u64].to_u64().to_f32() / 255.0f32
+            let nr: f32 = r
+            let ng: f32 = g
+            let nb: f32 = b
+            match adj.kind {
+                .Levels => {
+                    let blk: f32 = adj_clamp01(adj.p1)
+                    let wht: f32 = if adj.p3 <= blk + 0.01f32 { blk + 0.01f32 } else { adj.p3 }
+                    let gam: f32 = if adj.p2 < 0.1f32 { 0.1f32 } else { adj.p2 }
+                    let inv_g: f32 = 1.0f32 / gam
+                    nr = std.f32.pow(adj_clamp01((r - blk) / (wht - blk)), inv_g)
+                    ng = std.f32.pow(adj_clamp01((g - blk) / (wht - blk)), inv_g)
+                    nb = std.f32.pow(adj_clamp01((b - blk) / (wht - blk)), inv_g)
+                },
+                .WhiteBalance => {
+                    nr = adj_clamp01(r + adj.p1 * 0.35f32)
+                    ng = adj_clamp01(g + adj.p2 * 0.25f32)
+                    nb = adj_clamp01(b - adj.p1 * 0.35f32)
+                },
+                .Hsl => {
+                    let (hh, ss, ll) = rgb_to_hsl_f32(r, g, b)
+                    let (rr, gg, bb) = hsl_to_rgb_f32(hh + adj.p1 * 180.0f32, adj_clamp01(ss + adj.p2), adj_clamp01(ll + adj.p3))
+                    nr = rr; ng = gg; nb = bb
+                },
+                .Recolor => {
+                    let (_, _, ll) = rgb_to_hsl_f32(r, g, b)
+                    let (rr, gg, bb) = hsl_to_rgb_f32(adj.p1, adj_clamp01(adj.p2), adj_clamp01(ll + adj.p3))
+                    nr = rr; ng = gg; nb = bb
+                },
+                .BlackAndWhite => {
+                    let gray: f32 = adj_clamp01(r * adj.p1 + g * adj.p2 + b * adj.p3)
+                    nr = gray; ng = gray; nb = gray
+                },
+                .BrightnessContrast => {
+                    let c: f32 = 1.0f32 + adj.p2
+                    nr = adj_clamp01((r - 0.5f32) * c + 0.5f32 + adj.p1)
+                    ng = adj_clamp01((g - 0.5f32) * c + 0.5f32 + adj.p1)
+                    nb = adj_clamp01((b - 0.5f32) * c + 0.5f32 + adj.p1)
+                },
+                .Posterize => {
+                    let lv: f32 = if adj.p1 < 2.0f32 { 2.0f32 } else { adj.p1 }
+                    let step: f32 = lv - 1.0f32
+                    nr = adj_clamp01(((r * step + 0.5f32).to_i64().to_f32()) / step)
+                    ng = adj_clamp01(((g * step + 0.5f32).to_i64().to_f32()) / step)
+                    nb = adj_clamp01(((b * step + 0.5f32).to_i64().to_f32()) / step)
+                },
+                .Vibrance => {
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    let mx: f32 = if r > g { if r > b { r } else { b } } else { if g > b { g } else { b } }
+                    let mn: f32 = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+                    let boost: f32 = adj.p1 * (1.0f32 - (mx - mn)) + adj.p2
+                    nr = adj_clamp01(l + (r - l) * (1.0f32 + boost))
+                    ng = adj_clamp01(l + (g - l) * (1.0f32 + boost))
+                    nb = adj_clamp01(l + (b - l) * (1.0f32 + boost))
+                },
+                .Exposure => {
+                    let mult: f32 = std.f32.pow(2.0f32, adj.p1)
+                    nr = adj_clamp01(r * mult + adj.p2)
+                    ng = adj_clamp01(g * mult + adj.p2)
+                    nb = adj_clamp01(b * mult + adj.p2)
+                },
+                .ShadowsHighlights => {
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    let sh: f32 = (1.0f32 - l) * (1.0f32 - l) * adj.p1
+                    let hi: f32 = l * l * adj.p2
+                    let d: f32 = sh + hi
+                    nr = adj_clamp01(r + d); ng = adj_clamp01(g + d); nb = adj_clamp01(b + d)
+                },
+                .Threshold => {
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    let v: f32 = if l >= adj.p1 { 1.0f32 } else { 0.0f32 }
+                    nr = v; ng = v; nb = v
+                },
+                .Curves => {
+                    // Quadratic Bezier tone curve through (0,0), (0.5, p2), (1,1)
+                    let curve_eval = adj.p2
+                    let k: f32 = curve_eval - 0.5f32
+                    nr = adj_clamp01(r + 4.0f32 * k * r * (1.0f32 - r))
+                    ng = adj_clamp01(g + 4.0f32 * k * g * (1.0f32 - g))
+                    nb = adj_clamp01(b + 4.0f32 * k * b * (1.0f32 - b))
+                },
+                .ChannelMixer => {
+                    nr = adj_clamp01(r * adj.p1)
+                    ng = adj_clamp01(g * adj.p2)
+                    nb = adj_clamp01(b * adj.p3)
+                },
+                .GradientMap => {
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    // Deep indigo shadows -> crimson midtones -> warm gold highlights
+                    nr = adj_clamp01(0.08f32 + l * 0.92f32)
+                    ng = adj_clamp01(l * l * 0.85f32)
+                    nb = adj_clamp01((1.0f32 - l) * 0.55f32 + l * 0.25f32)
+                },
+                .SelectiveColor => {
+                    nr = adj_clamp01(r + adj.p1 * r)
+                    ng = adj_clamp01(g + adj.p2 * g)
+                    nb = adj_clamp01(b + adj.p3 * b)
+                },
+                .ColorBalance => {
+                    nr = adj_clamp01(r + adj.p1 * 0.4f32)
+                    ng = adj_clamp01(g + adj.p2 * 0.4f32)
+                    nb = adj_clamp01(b + adj.p3 * 0.4f32)
+                },
+                .Invert => {
+                    nr = 1.0f32 - r; ng = 1.0f32 - g; nb = 1.0f32 - b
+                },
+                .SoftProof => {
+                    // Simulate CMYK gamut compression (desaturate extreme neons)
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    let s: f32 = adj_clamp01(adj.p1)
+                    nr = adj_clamp01(l + (r - l) * s)
+                    ng = adj_clamp01(l + (g - l) * s)
+                    nb = adj_clamp01(l + (b - l) * s)
+                },
+                .Lut3d => {
+                    // Cinematic teal-and-orange 3D LUT curve
+                    let s: f32 = adj_clamp01(adj.p1)
+                    let lr: f32 = adj_clamp01(r * 1.08f32 + 0.03f32)
+                    let lg: f32 = adj_clamp01(g * 1.02f32)
+                    let lb: f32 = adj_clamp01(b * 0.92f32 + (1.0f32 - r) * 0.08f32)
+                    nr = r * (1.0f32 - s) + lr * s
+                    ng = g * (1.0f32 - s) + lg * s
+                    nb = b * (1.0f32 - s) + lb * s
+                },
+                .LensFilter => {
+                    let s: f32 = adj_clamp01(adj.p1)
+                    nr = adj_clamp01(r * (1.0f32 - s) + (r * (adj.p2 / 255.0f32)) * s + s * 0.12f32)
+                    ng = adj_clamp01(g * (1.0f32 - s) + (g * (adj.p3 / 255.0f32)) * s + s * 0.06f32)
+                    nb = adj_clamp01(b * (1.0f32 - s) + (b * 0.45f32) * s)
+                },
+                .SplitToning => {
+                    let l: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+                    let hi: f32 = l * adj.p1 * 0.35f32
+                    let sh: f32 = (1.0f32 - l) * adj.p2 * 0.35f32
+                    nr = adj_clamp01(r + hi - sh * 0.5f32)
+                    ng = adj_clamp01(g + hi * 0.5f32)
+                    nb = adj_clamp01(b + sh - hi * 0.4f32)
+                },
+                .Ocio => {
+                    nr = aces_tonemap(r * adj.p1)
+                    ng = aces_tonemap(g * adj.p1)
+                    nb = aces_tonemap(b * adj.p1)
+                },
+                .ProceduralTexture => {
+                    let freq: f32 = if adj.p1 <= 0.001f32 { 0.05f32 } else { adj.p1 }
+                    let v: f32 = (std.f32.sin(x.to_f32() * freq) * std.f32.cos(y.to_f32() * freq)) * 0.5f32 + 0.5f32
+                    nr = v; ng = v * 0.85f32; nb = 1.0f32 - v * 0.5f32
+                    rgba[off + 3u64] = opacity
+                },
+            }
+            let fr: f32 = r * inv_op + nr * op_f
+            let fg: f32 = g * inv_op + ng * op_f
+            let fb: f32 = b * inv_op + nb * op_f
+            rgba[off] = (adj_clamp01(fr) * 255.0f32 + 0.5f32).to_i64().to_u8()
+            rgba[off + 1u64] = (adj_clamp01(fg) * 255.0f32 + 0.5f32).to_i64().to_u8()
+            rgba[off + 2u64] = (adj_clamp01(fb) * 255.0f32 + 0.5f32).to_i64().to_u8()
+        }
+    }
+}
+
+/// 64-bin live RGB + Luminance Histogram computed from the composited canvas.
+pub struct HistogramData {
+    r: [u32; 64],
+    g: [u32; 64],
+    b: [u32; 64],
+    luma: [u32; 64],
+    peak: u32,
+}
+
+pub fn compute_histogram(rgba: [u8], w: u32, h: u32) -> HistogramData {
+    let hr: [u32; 64] = [0u32; 64]
+    let hg: [u32; 64] = [0u32; 64]
+    let hb: [u32; 64] = [0u32; 64]
+    let hl: [u32; 64] = [0u32; 64]
+    let total: u64 = w.to_u64() * h.to_u64()
+    // Subsample large images so live histogram stays < 0.5 ms
+    let step: u64 = if total > 65536u64 { total / 65536u64 } else { 1u64 }
+    let i: u64 = 0u64
+    while i < total {
+        let off: u64 = i * 4u64
+        if off + 3u64 < rgba.len() && rgba[off + 3u64] > 0u8 {
+            let br: u64 = (rgba[off] >> 2u8).to_u64()
+            let bg: u64 = (rgba[off + 1u64] >> 2u8).to_u64()
+            let bb: u64 = (rgba[off + 2u64] >> 2u8).to_u64()
+            let lu: u32 = (rgba[off].to_u32() * 77u32 + rgba[off + 1u64].to_u32() * 150u32 + rgba[off + 2u64].to_u32() * 29u32) >> 10u32
+            let bl: u64 = if lu > 63u32 { 63u64 } else { lu.to_u64() }
+            hr[br] += 1u32
+            hg[bg] += 1u32
+            hb[bb] += 1u32
+            hl[bl] += 1u32
+        }
+        i += step
+    }
+    let pk: u32 = 1u32
+    for k in 0u64..64u64 {
+        if hr[k] > pk { pk = hr[k] }
+        if hg[k] > pk { pk = hg[k] }
+        if hb[k] > pk { pk = hb[k] }
+        if hl[k] > pk { pk = hl[k] }
+    }
+    HistogramData { r: hr, g: hg, b: hb, luma: hl, peak: pk }
+}

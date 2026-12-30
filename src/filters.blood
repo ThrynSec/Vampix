@@ -1,0 +1,392 @@
+/// Milestone 7: Live & Destructive Filter Engine, Brush Dynamics (Symmetry & Stabilizer),
+/// and Retouching Brush Operators (Smudge, Blur/Sharpen, Dodge/Burn, Clone, Healing/Inpainting).
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum SymmetryMode {
+    Off,
+    MirrorX,
+    MirrorY,
+    Radial4,
+    Radial8,
+}
+
+pub fn symmetry_mode_name(s: SymmetryMode) -> str {
+    match s {
+        .Off => "Off",
+        .MirrorX => "Mir X",
+        .MirrorY => "Mir Y",
+        .Radial4 => "4x",
+        .Radial8 => "8x",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum StabilizerMode {
+    Off,
+    Rope,
+    Window,
+}
+
+pub fn stabilizer_mode_name(s: StabilizerMode) -> str {
+    match s {
+        .Off => "Off",
+        .Rope => "Rope",
+        .Window => "Win",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum FilterKind {
+    GaussianBlur,
+    BoxBlur,
+    MotionBlur,
+    RadialBlur,
+    MedianBlur,
+    BilateralBlur,
+    UnsharpMask,
+    Clarity,
+    HighPass,
+    PinchPunch,
+    Twirl,
+    Ripple,
+    AddNoise,
+    Denoise,
+    Halftone,
+    Vignette,
+    MonochromeDither,
+    EraseWhitePaper,
+    Lighting3d,
+}
+
+pub fn filter_name(k: FilterKind) -> str {
+    match k {
+        .GaussianBlur => "Gaussian Blur",
+        .BoxBlur => "Box Blur",
+        .MotionBlur => "Motion Blur",
+        .RadialBlur => "Radial Blur",
+        .MedianBlur => "Median Blur",
+        .BilateralBlur => "Bilateral Blur",
+        .UnsharpMask => "Unsharp Mask",
+        .Clarity => "Clarity",
+        .HighPass => "High Pass",
+        .PinchPunch => "Pinch / Punch",
+        .Twirl => "Twirl",
+        .Ripple => "Ripple",
+        .AddNoise => "Add Noise",
+        .Denoise => "Denoise",
+        .Halftone => "Halftone",
+        .Vignette => "Vignette",
+        .MonochromeDither => "Monochrome Dither",
+        .EraseWhitePaper => "Erase White Paper",
+        .Lighting3d => "3D Lighting",
+    }
+}
+
+@derive(Show, Copy)
+pub struct FilterParams {
+    kind: FilterKind,
+    radius: f32 = 3.0f32,
+    amount: f32 = 0.6f32,
+    angle: f32 = 0.0f32,
+}
+
+pub fn default_filter(k: FilterKind) -> FilterParams {
+    match k {
+        .GaussianBlur | .BoxBlur => FilterParams { kind: k, radius: 4.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .MotionBlur => FilterParams { kind: k, radius: 8.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .RadialBlur => FilterParams { kind: k, radius: 6.0f32, amount: 0.5f32, angle: 0.0f32 },
+        .MedianBlur | .BilateralBlur | .Denoise => FilterParams { kind: k, radius: 2.0f32, amount: 0.7f32, angle: 0.0f32 },
+        .UnsharpMask => FilterParams { kind: k, radius: 2.0f32, amount: 1.2f32, angle: 0.0f32 },
+        .Clarity => FilterParams { kind: k, radius: 6.0f32, amount: 0.6f32, angle: 0.0f32 },
+        .HighPass => FilterParams { kind: k, radius: 3.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .PinchPunch => FilterParams { kind: k, radius: 1.0f32, amount: 0.45f32, angle: 0.0f32 },
+        .Twirl => FilterParams { kind: k, radius: 1.0f32, amount: 1.5f32, angle: 0.0f32 },
+        .Ripple => FilterParams { kind: k, radius: 16.0f32, amount: 6.0f32, angle: 0.0f32 },
+        .AddNoise => FilterParams { kind: k, radius: 1.0f32, amount: 0.25f32, angle: 0.0f32 },
+        .Halftone => FilterParams { kind: k, radius: 6.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .Vignette => FilterParams { kind: k, radius: 0.75f32, amount: 0.65f32, angle: 0.0f32 },
+        .MonochromeDither => FilterParams { kind: k, radius: 1.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .EraseWhitePaper => FilterParams { kind: k, radius: 1.0f32, amount: 1.0f32, angle: 0.0f32 },
+        .Lighting3d => FilterParams { kind: k, radius: 0.65f32, amount: 1.2f32, angle: 0.785f32 },
+    }
+}
+
+priv fn flt_clamp_u8(v: i64) -> u8 {
+    if v <= 0i64 { 0u8 } else if v >= 255i64 { 255u8 } else { v.to_u8() }
+}
+
+priv fn sample_clamped(src: [u8], w: i64, h: i64, x: i64, y: i64) -> (u8, u8, u8, u8) {
+    let cx: i64 = if x < 0i64 { 0i64 } else if x >= w { w - 1i64 } else { x }
+    let cy: i64 = if y < 0i64 { 0i64 } else if y >= h { h - 1i64 } else { y }
+    let off: u64 = (cy * w + cx).to_u64() * 4u64
+    (src[off], src[off + 1u64], src[off + 2u64], src[off + 3u64])
+}
+
+/// Applies any Live or Destructive filter from Milestone 7 to an RGBA8 buffer in place.
+pub fn apply_filter_rgba(f: FilterParams, mut rgba: [u8], w: u32, h: u32, opacity: u8) {
+    if opacity == 0u8 || w == 0u32 || h == 0u32 { return }
+    let total: u64 = w.to_u64() * h.to_u64() * 4u64
+    if rgba.len() < total { return }
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    let orig: Vec<u8> = Vec.filled(total, 0u8)
+    for i in 0u64..total { orig[i] = rgba[i] }
+
+    match f.kind {
+        .GaussianBlur | .BoxBlur => {
+            let r: u32 = if f.radius < 1.0f32 { 1u32 } else { f.radius.to_i64().to_u32() }
+            apply_separable_box_blur_rgba(mut rgba, w, h, r)
+        },
+        .MotionBlur => {
+            let r: i64 = if f.radius < 1.0f32 { 1i64 } else if f.radius > 20.0f32 { 20i64 } else { f.radius.to_i64() }
+            let dx_f: f32 = std.f32.cos(f.angle)
+            let dy_f: f32 = std.f32.sin(f.angle)
+            for y in 0i64..hi {
+                for x in 0i64..wi {
+                    let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let sa: u64 = 0u64
+                    let cnt: u64 = 0u64
+                    for s in (-r)..=r {
+                        let sx: i64 = x + (s.to_f32() * dx_f).to_i64()
+                        let sy: i64 = y + (s.to_f32() * dy_f).to_i64()
+                        let (pr, pg, pb, pa) = sample_clamped(orig.view_of(), wi, hi, sx, sy)
+                        sr += pr.to_u64(); sg += pg.to_u64(); sb += pb.to_u64(); sa += pa.to_u64()
+                        cnt += 1u64
+                    }
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    rgba[off] = (sr / cnt).to_u8()
+                    rgba[off + 1u64] = (sg / cnt).to_u8()
+                    rgba[off + 2u64] = (sb / cnt).to_u8()
+                    rgba[off + 3u64] = (sa / cnt).to_u8()
+                }
+            }
+        },
+        .RadialBlur => {
+            let cx: f32 = wi.to_f32() * 0.5f32
+            let cy: f32 = hi.to_f32() * 0.5f32
+            let samples: i64 = 7i64
+            for y in 0i64..hi {
+                for x in 0i64..wi {
+                    let vx: f32 = x.to_f32() - cx
+                    let vy: f32 = y.to_f32() - cy
+                    let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let sa: u64 = 0u64
+                    for s in 0i64..samples {
+                        let t: f32 = 1.0f32 - (s.to_f32() / samples.to_f32()) * 0.08f32 * f.amount
+                        let (pr, pg, pb, pa) = sample_clamped(orig.view_of(), wi, hi, (cx + vx * t).to_i64(), (cy + vy * t).to_i64())
+                        sr += pr.to_u64(); sg += pg.to_u64(); sb += pb.to_u64(); sa += pa.to_u64()
+                    }
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    rgba[off] = (sr / samples.to_u64()).to_u8()
+                    rgba[off + 1u64] = (sg / samples.to_u64()).to_u8()
+                    rgba[off + 2u64] = (sb / samples.to_u64()).to_u8()
+                    rgba[off + 3u64] = (sa / samples.to_u64()).to_u8()
+                }
+            }
+        },
+        .MedianBlur | .BilateralBlur | .Denoise => {
+            // Edge-preserving bilateral blur
+            let r: i64 = if f.radius < 1.0f32 { 1i64 } else if f.radius > 3.0f32 { 3i64 } else { f.radius.to_i64() }
+            let thresh: i64 = (45.0f32 + f.amount * 80.0f32).to_i64()
+            for y in 0i64..hi {
+                for x in 0i64..wi {
+                    let (cr, cg, cb, ca) = sample_clamped(orig.view_of(), wi, hi, x, y)
+                    let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let cnt: u64 = 0u64
+                    for dy in (-r)..=r {
+                        for dx in (-r)..=r {
+                            let (pr, pg, pb, _) = sample_clamped(orig.view_of(), wi, hi, x + dx, y + dy)
+                            let dr: i64 = cr.to_i64() - pr.to_i64()
+                            let dg: i64 = cg.to_i64() - pg.to_i64()
+                            let db: i64 = cb.to_i64() - pb.to_i64()
+                            let ad: i64 = (if dr < 0i64 { -dr } else { dr }) + (if dg < 0i64 { -dg } else { dg }) + (if db < 0i64 { -db } else { db })
+                            if ad <= thresh {
+                                sr += pr.to_u64(); sg += pg.to_u64(); sb += pb.to_u64(); cnt += 1u64
+                            }
+                        }
+                    }
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    if cnt > 0u64 {
+                        rgba[off] = (sr / cnt).to_u8()
+                        rgba[off + 1u64] = (sg / cnt).to_u8()
+                        rgba[off + 2u64] = (sb / cnt).to_u8()
+                        rgba[off + 3u64] = ca
+                    }
+                }
+            }
+        },
+        .UnsharpMask | .Clarity => {
+            let r: u32 = if f.radius < 1.0f32 { 1u32 } else { f.radius.to_i64().to_u32() }
+            let blurred: Vec<u8> = orig.clone()
+            let bs = blurred.slice_mut(0u64, total)
+            apply_separable_box_blur_rgba(mut bs, w, h, r)
+            let amt: f32 = f.amount
+            for i in 0u64..(w.to_u64() * h.to_u64()) {
+                let off: u64 = i * 4u64
+                for c in 0u64..3u64 {
+                    let o: f32 = orig[off + c].to_u64().to_f32()
+                    let b: f32 = blurred[off + c].to_u64().to_f32()
+                    rgba[off + c] = flt_clamp_u8((o + (o - b) * amt + 0.5f32).to_i64())
+                }
+            }
+        },
+        .HighPass => {
+            let r: u32 = if f.radius < 1.0f32 { 1u32 } else { f.radius.to_i64().to_u32() }
+            let blurred: Vec<u8> = orig.clone()
+            let bs = blurred.slice_mut(0u64, total)
+            apply_separable_box_blur_rgba(mut bs, w, h, r)
+            for i in 0u64..(w.to_u64() * h.to_u64()) {
+                let off: u64 = i * 4u64
+                for c in 0u64..3u64 {
+                    let v: i64 = 128i64 + orig[off + c].to_i64() - blurred[off + c].to_i64()
+                    rgba[off + c] = flt_clamp_u8(v)
+                }
+            }
+        },
+        .PinchPunch | .Twirl => {
+            let cx: f32 = wi.to_f32() * 0.5f32
+            let cy: f32 = hi.to_f32() * 0.5f32
+            let max_r: f32 = if cx < cy { cx } else { cy }
+            if max_r < 1.0f32 { return }
+            for y in 0i64..hi {
+                for x in 0i64..wi {
+                    let dx: f32 = x.to_f32() - cx
+                    let dy: f32 = y.to_f32() - cy
+                    let dist: f32 = std.f32.sqrt(dx * dx + dy * dy)
+                    let sx: i64 = x
+                    let sy: i64 = y
+                    if dist < max_r && dist > 0.001f32 {
+                        let norm: f32 = dist / max_r
+                        if f.kind == .Twirl {
+                            let ang: f32 = (1.0f32 - norm) * f.amount
+                            let ca: f32 = std.f32.cos(ang)
+                            let sa: f32 = std.f32.sin(ang)
+                            sx = (cx + dx * ca - dy * sa).to_i64()
+                            sy = (cy + dx * sa + dy * ca).to_i64()
+                        } else {
+                            let sc: f32 = std.f32.pow(norm, 1.0f32 + f.amount) / norm
+                            sx = (cx + dx * sc).to_i64()
+                            sy = (cy + dy * sc).to_i64()
+                        }
+                    }
+                    let (pr, pg, pb, pa) = sample_clamped(orig.view_of(), wi, hi, sx, sy)
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    rgba[off] = pr; rgba[off + 1u64] = pg; rgba[off + 2u64] = pb; rgba[off + 3u64] = pa
+                }
+            }
+        },
+        .Ripple => {
+            let period: f32 = if f.radius < 2.0f32 { 2.0f32 } else { f.radius }
+            let amp: f32 = f.amount
+            for y in 0i64..hi {
+                let dx_off: i64 = (std.f32.sin(y.to_f32() / period * 6.2831853f32) * amp).to_i64()
+                for x in 0i64..wi {
+                    let (pr, pg, pb, pa) = sample_clamped(orig.view_of(), wi, hi, x + dx_off, y)
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    rgba[off] = pr; rgba[off + 1u64] = pg; rgba[off + 2u64] = pb; rgba[off + 3u64] = pa
+                }
+            }
+        },
+        .AddNoise => {
+            let amp: i64 = (f.amount * 180.0f32).to_i64()
+            for y in 0u32..h {
+                for x in 0u32..w {
+                    let off: u64 = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+                    if rgba[off + 3u64] == 0u8 { continue }
+                    let n: i64 = dissolve_hash(x, y).to_i64() - 128i64
+                    let d: i64 = (n * amp) / 128i64
+                    rgba[off] = flt_clamp_u8(orig[off].to_i64() + d)
+                    rgba[off + 1u64] = flt_clamp_u8(orig[off + 1u64].to_i64() + d)
+                    rgba[off + 2u64] = flt_clamp_u8(orig[off + 2u64].to_i64() + d)
+                }
+            }
+        },
+        .Halftone => {
+            let cell: i64 = if f.radius < 2.0f32 { 2i64 } else { f.radius.to_i64() }
+            let half: f32 = cell.to_f32() * 0.5f32
+            for y in 0i64..hi {
+                let cy_l: f32 = (y % cell).to_f32() - half + 0.5f32
+                for x in 0i64..wi {
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    if orig[off + 3u64] == 0u8 { continue }
+                    let cx_l: f32 = (x % cell).to_f32() - half + 0.5f32
+                    let luma: f32 = (orig[off].to_u64().to_f32() * 0.299f32 + orig[off + 1u64].to_u64().to_f32() * 0.587f32 + orig[off + 2u64].to_u64().to_f32() * 0.114f32) / 255.0f32
+                    let rad: f32 = (1.0f32 - luma) * half * 1.35f32
+                    let v: u8 = if cx_l * cx_l + cy_l * cy_l <= rad * rad { 18u8 } else { 242u8 }
+                    rgba[off] = v; rgba[off + 1u64] = v; rgba[off + 2u64] = v
+                }
+            }
+        },
+        .Vignette => {
+            let cx: f32 = wi.to_f32() * 0.5f32
+            let cy: f32 = hi.to_f32() * 0.5f32
+            let inv_r: f32 = 1.0f32 / (std.f32.sqrt(cx * cx + cy * cy) + 0.001f32)
+            for y in 0i64..hi {
+                let dy: f32 = y.to_f32() - cy
+                for x in 0i64..wi {
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    if orig[off + 3u64] == 0u8 { continue }
+                    let dx: f32 = x.to_f32() - cx
+                    let d: f32 = std.f32.sqrt(dx * dx + dy * dy) * inv_r
+                    let fall: f32 = if d > f.radius * 0.5f32 { (d - f.radius * 0.5f32) * f.amount * 1.5f32 } else { 0.0f32 }
+                    let k: f32 = if fall > 0.92f32 { 0.08f32 } else { 1.0f32 - fall }
+                    rgba[off] = (orig[off].to_u64().to_f32() * k).to_i64().to_u8()
+                    rgba[off + 1u64] = (orig[off + 1u64].to_u64().to_f32() * k).to_i64().to_u8()
+                    rgba[off + 2u64] = (orig[off + 2u64].to_u64().to_f32() * k).to_i64().to_u8()
+                }
+            }
+        },
+        .MonochromeDither => {
+            let bayer: [i64; 16] = [
+                0i64, 128i64, 32i64, 160i64,
+                192i64, 64i64, 224i64, 96i64,
+                48i64, 176i64, 16i64, 144i64,
+                240i64, 112i64, 208i64, 80i64,
+            ]
+            for y in 0u32..h {
+                for x in 0u32..w {
+                    let off: u64 = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+                    if orig[off + 3u64] == 0u8 { continue }
+                    let l: i64 = ((orig[off].to_u32() * 77u32 + orig[off + 1u64].to_u32() * 150u32 + orig[off + 2u64].to_u32() * 29u32) >> 8u32).to_i64()
+                    let thr: i64 = bayer[((y & 3u32) * 4u32 + (x & 3u32)).to_u64()]
+                    let v: u8 = if l > thr { 255u8 } else { 0u8 }
+                    rgba[off] = v; rgba[off + 1u64] = v; rgba[off + 2u64] = v
+                }
+            }
+        },
+        .EraseWhitePaper => {
+            for i in 0u64..(w.to_u64() * h.to_u64()) {
+                let off: u64 = i * 4u64
+                let l: u32 = (orig[off].to_u32() * 77u32 + orig[off + 1u64].to_u32() * 150u32 + orig[off + 2u64].to_u32() * 29u32) >> 8u32
+                let na: u32 = ((255u32 - l) * orig[off + 3u64].to_u32() + 127u32) / 255u32
+                rgba[off + 3u64] = na.to_u8()
+            }
+        },
+        .Lighting3d => {
+            let lx: f32 = wi.to_f32() * 0.35f32
+            let ly: f32 = hi.to_f32() * 0.30f32
+            let rad: f32 = (wi.to_f32() + hi.to_f32()) * 0.35f32 * f.radius
+            let inv_r: f32 = if rad > 1.0f32 { 1.0f32 / rad } else { 1.0f32 }
+            for y in 0i64..hi {
+                let dy: f32 = y.to_f32() - ly
+                for x in 0i64..wi {
+                    let off: u64 = (y * wi + x).to_u64() * 4u64
+                    if orig[off + 3u64] == 0u8 { continue }
+                    let dx: f32 = x.to_f32() - lx
+                    let d: f32 = std.f32.sqrt(dx * dx + dy * dy) * inv_r
+                    let spot: f32 = if d < 1.0f32 { (1.0f32 - d * d) * f.amount } else { 0.0f32 }
+                    let gain: f32 = 0.45f32 + spot
+                    rgba[off] = flt_clamp_u8((orig[off].to_u64().to_f32() * gain).to_i64())
+                    rgba[off + 1u64] = flt_clamp_u8((orig[off + 1u64].to_u64().to_f32() * gain).to_i64())
+                    rgba[off + 2u64] = flt_clamp_u8((orig[off + 2u64].to_u64().to_f32() * gain).to_i64())
+                }
+            }
+        },
+    }
+
+    if opacity < 255u8 {
+        let oa: u32 = opacity.to_u32()
+        let inv: u32 = 255u32 - oa
+        for i in 0u64..total {
+            rgba[i] = ((orig[i].to_u32() * inv + rgba[i].to_u32() * oa + 127u32) / 255u32).to_u8()
+        }
+    }
+}

@@ -1,0 +1,416 @@
+/// Milestone 8: All 22 Parametric Smart Shapes, Vector Pen Curves, and Precision Grid/Snapping.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum SmartShapeKind {
+    Rectangle,
+    RoundedRect,
+    Ellipse,
+    Triangle,
+    Diamond,
+    Trapezoid,
+    Parallelogram,
+    Star,
+    DoubleStar,
+    SquareStar,
+    Polygon,
+    Arrow,
+    Donut,
+    Pie,
+    Crescent,
+    Heart,
+    Tear,
+    Cog,
+    Cloud,
+    CalloutRect,
+    CalloutEllipse,
+    Spiral,
+}
+
+pub fn smart_shape_name(s: SmartShapeKind) -> str {
+    match s {
+        .Rectangle => "Rectangle",
+        .RoundedRect => "Rounded Rect",
+        .Ellipse => "Ellipse",
+        .Triangle => "Triangle",
+        .Diamond => "Diamond",
+        .Trapezoid => "Trapezoid",
+        .Parallelogram => "Parallelogram",
+        .Star => "Star",
+        .DoubleStar => "Double Star",
+        .SquareStar => "Square Star",
+        .Polygon => "Polygon",
+        .Arrow => "Arrow",
+        .Donut => "Donut",
+        .Pie => "Pie",
+        .Crescent => "Crescent",
+        .Heart => "Heart",
+        .Tear => "Tear",
+        .Cog => "Cog",
+        .Cloud => "Cloud",
+        .CalloutRect => "Callout Rect",
+        .CalloutEllipse => "Callout Oval",
+        .Spiral => "Spiral",
+    }
+}
+
+pub fn all_smart_shapes() -> [SmartShapeKind; 22] {
+    [
+        .Rectangle, .RoundedRect, .Ellipse, .Triangle, .Diamond, .Trapezoid, .Parallelogram,
+        .Star, .DoubleStar, .SquareStar, .Polygon, .Arrow, .Donut, .Pie, .Crescent,
+        .Heart, .Tear, .Cog, .Cloud, .CalloutRect, .CalloutEllipse, .Spiral,
+    ]
+}
+
+pub fn smart_shape_step(cur: SmartShapeKind, delta: i32) -> SmartShapeKind {
+    let all: [SmartShapeKind; 22] = all_smart_shapes()
+    let idx: i64 = 0i64
+    for i in 0u64..22u64 {
+        if all[i] == cur { idx = i.to_i64(); break }
+    }
+    let next: i64 = (idx + delta.to_i64()) % 22i64
+    let wrapped: u64 = if next < 0i64 { (next + 22i64).to_u64() } else { next.to_u64() }
+    all[wrapped]
+}
+
+@derive(Eq, Show, Copy)
+pub enum PenMode {
+    Pen,
+    Polygon,
+    Line,
+}
+
+pub fn pen_mode_name(m: PenMode) -> str {
+    match m {
+        .Pen => "Pen",
+        .Polygon => "Polygon",
+        .Line => "Line",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum GridMode {
+    Off,
+    Square,
+    Isometric,
+}
+
+pub fn grid_mode_name(g: GridMode) -> str {
+    match g {
+        .Off => "Grid Off",
+        .Square => "Square Grid",
+        .Isometric => "Isometric Grid",
+    }
+}
+
+/// Snaps a document coordinate `(x, y)` to the active grid when `snap` is enabled.
+pub fn snap_coord_to_grid(x: i64, y: i64, mode: GridMode, spacing: u32, snap: bool) -> (i64, i64) {
+    if !snap || mode == .Off || spacing < 4u32 { return (x, y) }
+    let sp: i64 = spacing.to_i64()
+    match mode {
+        .Off => (x, y),
+        .Square => {
+            let sx: i64 = ((x + sp / 2i64) / sp) * sp
+            let sy: i64 = ((y + sp / 2i64) / sp) * sp
+            (sx, sy)
+        },
+        .Isometric => {
+            // 30-degree isometric diamond grid: horizontal step = sp, vertical step = sp * 0.57735
+            let dy_f: f32 = sp.to_f32() * 0.57735027f32
+            let row: i64 = (y.to_f32() / dy_f + 0.5f32).to_i64()
+            let sy: i64 = (row.to_f32() * dy_f + 0.5f32).to_i64()
+            let half_off: i64 = if (row & 1i64) != 0i64 { sp / 2i64 } else { 0i64 }
+            let col: i64 = ((x - half_off + sp / 2i64) / sp)
+            let sx: i64 = col * sp + half_off
+            (sx, sy)
+        },
+    }
+}
+
+priv fn vs_abs(v: f32) -> f32 { if v < 0.0f32 { -v } else { v } }
+
+/// Signed-distance / coverage test for any of the 22 Parametric Smart Shapes in normalized `[-1, 1]` coordinates.
+/// Returns `true` when `(nx, ny)` is inside the filled shape.
+priv fn smart_shape_contains(kind: SmartShapeKind, nx: f32, ny: f32, param_pts: u32) -> bool {
+    let ax: f32 = vs_abs(nx)
+    let ay: f32 = vs_abs(ny)
+    let r: f32 = std.f32.sqrt(nx * nx + ny * ny)
+    let ang: f32 = std.f32.atan2(ny, nx)
+    match kind {
+        .Rectangle => ax <= 1.0f32 && ay <= 1.0f32,
+        .RoundedRect => {
+            let cr: f32 = 0.28f32
+            let qx: f32 = ax - (1.0f32 - cr)
+            let qy: f32 = ay - (1.0f32 - cr)
+            let ox: f32 = if qx > 0.0f32 { qx } else { 0.0f32 }
+            let oy: f32 = if qy > 0.0f32 { qy } else { 0.0f32 }
+            std.f32.sqrt(ox * ox + oy * oy) <= cr
+        },
+        .Ellipse => r <= 1.0f32,
+        .Triangle => {
+            // Apex at (0, -1), base at y = 1
+            ny >= -1.0f32 && ny <= 1.0f32 && ax <= (ny + 1.0f32) * 0.5f32
+        },
+        .Diamond => (ax + ay) <= 1.0f32,
+        .Trapezoid => {
+            ny >= -1.0f32 && ny <= 1.0f32 && ax <= 0.55f32 + (ny + 1.0f32) * 0.225f32
+        },
+        .Parallelogram => {
+            let skew_x: f32 = nx + ny * 0.30f32
+            ny >= -1.0f32 && ny <= 1.0f32 && vs_abs(skew_x) <= 0.70f32
+        },
+        .Star => {
+            let n: f32 = if param_pts < 3u32 { 5.0f32 } else { param_pts.to_f32() }
+            let wave: f32 = std.f32.cos(n * (ang + 1.5707963f32))
+            let rad: f32 = 0.68f32 + 0.32f32 * wave
+            r <= rad
+        },
+        .DoubleStar => {
+            let n: f32 = if param_pts < 4u32 { 5.0f32 } else { param_pts.to_f32() }
+            let w1: f32 = std.f32.cos(n * (ang + 1.5707963f32))
+            let w2: f32 = std.f32.cos(2.0f32 * n * (ang + 1.5707963f32))
+            r <= (0.66f32 + 0.22f32 * w1 + 0.12f32 * w2)
+        },
+        .SquareStar => {
+            let n: f32 = 4.0f32
+            let wave: f32 = std.f32.cos(n * ang)
+            r <= (0.58f32 + 0.42f32 * wave)
+        },
+        .Polygon => {
+            let n: f32 = if param_pts < 3u32 { 6.0f32 } else { param_pts.to_f32() }
+            let sector: f32 = 6.2831853f32 / n
+            let a_mod: f32 = ang - ((ang / sector + 100.0f32).to_i64().to_f32() - 100.0f32) * sector
+            let half: f32 = sector * 0.5f32
+            let da: f32 = vs_abs(a_mod - half)
+            let denom: f32 = std.f32.cos(da)
+            let max_r: f32 = if denom > 0.1f32 { std.f32.cos(half) / denom } else { 1.0f32 }
+            r <= max_r
+        },
+        .Arrow => {
+            // Right-pointing arrow: shaft [-1..0.2] x [-0.32..0.32], head [0.2..1.0]
+            if nx <= 0.2f32 {
+                nx >= -1.0f32 && ay <= 0.32f32
+            } else {
+                nx <= 1.0f32 && ay <= (1.0f32 - nx) * 1.25f32
+            }
+        },
+        .Donut => r <= 1.0f32 && r >= 0.48f32,
+        .Pie => r <= 1.0f32 && !(ang > -0.65f32 && ang < 0.65f32),
+        .Crescent => {
+            let d2: f32 = std.f32.sqrt((nx - 0.38f32) * (nx - 0.38f32) + ny * ny)
+            r <= 1.0f32 && d2 >= 0.78f32
+        },
+        .Heart => {
+            let hx: f32 = nx * 1.25f32
+            let hy: f32 = -ny * 1.25f32 + 0.18f32
+            let a: f32 = hx * hx + hy * hy - 1.0f32
+            (a * a * a - hx * hx * hy * hy * hy) <= 0.0f32
+        },
+        .Tear => {
+            // Pointed top at (0, -1), round bulb at bottom
+            if ny < 0.15f32 {
+                let t: f32 = (ny + 1.0f32) / 1.15f32
+                t >= 0.0f32 && ax <= t * t * 0.75f32
+            } else {
+                let cy: f32 = 0.25f32
+                let dr: f32 = std.f32.sqrt(nx * nx + (ny - cy) * (ny - cy))
+                dr <= 0.75f32
+            }
+        },
+        .Cog => {
+            let teeth: f32 = 10.0f32
+            let s: f32 = std.f32.sin(teeth * ang)
+            let outer: f32 = if s > 0.1f32 { 0.98f32 } else { 0.76f32 }
+            r <= outer && r >= 0.32f32
+        },
+        .Cloud => {
+            let d1: f32 = std.f32.sqrt((nx + 0.42f32) * (nx + 0.42f32) + (ny - 0.15f32) * (ny - 0.15f32))
+            let d2: f32 = std.f32.sqrt((nx - 0.42f32) * (nx - 0.42f32) + (ny - 0.15f32) * (ny - 0.15f32))
+            let d3: f32 = std.f32.sqrt(nx * nx + (ny + 0.18f32) * (ny + 0.18f32))
+            let d4: f32 = std.f32.sqrt((nx - 0.22f32) * (nx - 0.22f32) + (ny + 0.10f32) * (ny + 0.10f32))
+            let base: bool = ny >= 0.05f32 && ny <= 0.58f32 && ax <= 0.55f32
+            d1 <= 0.44f32 || d2 <= 0.44f32 || d3 <= 0.46f32 || d4 <= 0.38f32 || base
+        },
+        .CalloutRect => {
+            let in_box: bool = ax <= 0.95f32 && ny >= -0.95f32 && ny <= 0.45f32
+            let in_tail: bool = ny >= 0.40f32 && ny <= 0.98f32 && nx >= -0.45f32 && nx <= -0.10f32 + (0.45f32 - ny) * 0.6f32
+            in_box || in_tail
+        },
+        .CalloutEllipse => {
+            let er: f32 = std.f32.sqrt((nx / 0.95f32) * (nx / 0.95f32) + ((ny + 0.18f32) / 0.72f32) * ((ny + 0.18f32) / 0.72f32))
+            let in_tail: bool = ny >= 0.38f32 && ny <= 0.98f32 && nx >= -0.40f32 && nx <= -0.05f32 + (0.40f32 - ny) * 0.55f32
+            er <= 1.0f32 || in_tail
+        },
+        .Spiral => {
+            let turns: f32 = 3.0f32
+            let norm_a: f32 = (ang + 3.14159265f32) / 6.2831853f32
+            let phase: f32 = r * turns - norm_a
+            let frac: f32 = phase - (phase + 100.0f32).to_i64().to_f32() + 100.0f32
+            r <= 0.96f32 && (frac < 0.24f32 || frac > 0.76f32)
+        },
+    }
+}
+
+/// Rasterizes any of the 22 Parametric Smart Shapes into a crisp RGBA Layer.
+pub fn rasterize_smart_shape_layer(
+    kind: SmartShapeKind,
+    rect: CropRect,
+    filled: bool,
+    stroke_w: u32,
+    param_pts: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> Layer {
+    let w: u32 = if rect.width < 2u32 { 2u32 } else { rect.width }
+    let h: u32 = if rect.height < 2u32 { 2u32 } else { rect.height }
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let mask: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64(), 0u8)
+    let inv_w: f32 = 2.0f32 / w.to_f32()
+    let inv_h: f32 = 2.0f32 / h.to_f32()
+
+    for y in 0u32..h {
+        let ny: f32 = (y.to_f32() + 0.5f32) * inv_h - 1.0f32
+        let row: u64 = y.to_u64() * w.to_u64()
+        for x in 0u32..w {
+            let nx: f32 = (x.to_f32() + 0.5f32) * inv_w - 1.0f32
+            if smart_shape_contains(kind, nx, ny, param_pts) {
+                mask[row + x.to_u64()] = 1u8
+            }
+        }
+    }
+
+    let sw: i64 = if stroke_w < 1u32 { 1i64 } else if stroke_w > 16u32 { 16i64 } else { stroke_w.to_i64() }
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    for y in 0i64..hi {
+        let row: u64 = y.to_u64() * w.to_u64()
+        for x in 0i64..wi {
+            let inside: bool = mask[row + x.to_u64()] != 0u8
+            if !inside { continue }
+            let paint: bool = if filled || kind == .Spiral {
+                true
+            } else {
+                let near_edge: bool = false
+                for dy in (-sw)..=sw {
+                    if near_edge { break }
+                    let sy: i64 = y + dy
+                    for dx in (-sw)..=sw {
+                        let sx: i64 = x + dx
+                        if sx < 0i64 || sy < 0i64 || sx >= wi || sy >= hi {
+                            near_edge = true; break
+                        }
+                        if mask[(sy * wi + sx).to_u64()] == 0u8 {
+                            near_edge = true; break
+                        }
+                    }
+                }
+                near_edge
+            }
+            if paint {
+                let off: u64 = (row + x.to_u64()) * 4u64
+                pixels[off] = r
+                pixels[off + 1u64] = g
+                pixels[off + 2u64] = b
+                pixels[off + 3u64] = a
+            }
+        }
+    }
+
+    Layer {
+        name: "Shape: ${smart_shape_name(kind)}",
+        visible: true,
+        opacity: 255u8,
+        width: w,
+        height: h,
+        offset_x: rect.x.to_i64().to_i32(),
+        offset_y: rect.y.to_i64().to_i32(),
+        pixels,
+    }
+}
+
+/// Rasterizes a vector Pen path (Catmull-Rom smooth spline in `.Pen` mode or straight segments in `.Polygon`/`.Line` mode)
+/// onto a crisp RGBA Layer sized to its bounding box.
+pub fn rasterize_pen_curve_layer(
+    pts_x: [i64],
+    pts_y: [i64],
+    mode: PenMode,
+    closed: bool,
+    stroke_w: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> Option<Layer> {
+    let n: u64 = if pts_x.len() < pts_y.len() { pts_x.len() } else { pts_y.len() }
+    if n < 2u64 { return .None }
+    let pad: i64 = stroke_w.to_i64() + 4i64
+    let min_x: i64 = pts_x[0]; let max_x: i64 = pts_x[0]
+    let min_y: i64 = pts_y[0]; let max_y: i64 = pts_y[0]
+    for i in 1u64..n {
+        if pts_x[i] < min_x { min_x = pts_x[i] }
+        if pts_x[i] > max_x { max_x = pts_x[i] }
+        if pts_y[i] < min_y { min_y = pts_y[i] }
+        if pts_y[i] > max_y { max_y = pts_y[i] }
+    }
+    let ox: i64 = min_x - pad
+    let oy: i64 = min_y - pad
+    let w: u32 = clamp_dim((max_x - min_x) + pad * 2i64 + 1i64)
+    let h: u32 = clamp_dim((max_y - min_y) + pad * 2i64 + 1i64)
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let rad: f32 = if stroke_w <= 1u32 { 0.8f32 } else { stroke_w.to_f32() * 0.5f32 }
+    let seg_count: u64 = if closed && n >= 3u64 { n } else { n - 1u64 }
+
+    for s in 0u64..seg_count {
+        let i0: u64 = if s == 0u64 { if closed { n - 1u64 } else { 0u64 } } else { s - 1u64 }
+        let i1: u64 = s
+        let i2: u64 = (s + 1u64) % n
+        let i3: u64 = if s + 2u64 < n { s + 2u64 } else if closed { (s + 2u64) % n } else { n - 1u64 }
+        let x0: f32 = (pts_x[i0] - ox).to_f32(); let y0: f32 = (pts_y[i0] - oy).to_f32()
+        let x1: f32 = (pts_x[i1] - ox).to_f32(); let y1: f32 = (pts_y[i1] - oy).to_f32()
+        let x2: f32 = (pts_x[i2] - ox).to_f32(); let y2: f32 = (pts_y[i2] - oy).to_f32()
+        let x3: f32 = (pts_x[i3] - ox).to_f32(); let y3: f32 = (pts_y[i3] - oy).to_f32()
+        let dist: f32 = std.f32.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
+        let steps: i64 = if dist < 2.0f32 { 2i64 } else if dist > 512.0f32 { 512i64 } else { (dist * 1.5f32).to_i64() }
+        for k in 0i64..=steps {
+            let t: f32 = k.to_f32() / steps.to_f32()
+            let (px, py) = if mode == .Pen && n >= 3u64 {
+                let t2: f32 = t * t
+                let t3: f32 = t2 * t
+                let qx: f32 = 0.5f32 * ((2.0f32 * x1) + (-x0 + x2) * t + (2.0f32 * x0 - 5.0f32 * x1 + 4.0f32 * x2 - x3) * t2 + (-x0 + 3.0f32 * x1 - 3.0f32 * x2 + x3) * t3)
+                let qy: f32 = 0.5f32 * ((2.0f32 * y1) + (-y0 + y2) * t + (2.0f32 * y0 - 5.0f32 * y1 + 4.0f32 * y2 - y3) * t2 + (-y0 + 3.0f32 * y1 - 3.0f32 * y2 + y3) * t3)
+                (qx, qy)
+            } else {
+                (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+            }
+            let pr: i64 = rad.to_i64() + 1i64
+            let cxi: i64 = px.to_i64()
+            let cyi: i64 = py.to_i64()
+            for dy in (-pr)..=pr {
+                let yy: i64 = cyi + dy
+                if yy < 0i64 || yy >= h.to_i64() { continue }
+                for dx in (-pr)..=pr {
+                    let xx: i64 = cxi + dx
+                    if xx < 0i64 || xx >= w.to_i64() { continue }
+                    let d: f32 = std.f32.sqrt((xx.to_f32() - px) * (xx.to_f32() - px) + (yy.to_f32() - py) * (yy.to_f32() - py))
+                    if d <= rad + 0.35f32 {
+                        let off: u64 = (yy.to_u64() * w.to_u64() + xx.to_u64()) * 4u64
+                        pixels[off] = r; pixels[off + 1u64] = g; pixels[off + 2u64] = b; pixels[off + 3u64] = a
+                    }
+                }
+            }
+        }
+    }
+
+    .Some(Layer {
+        name: "Vector Curve (${n} pts)",
+        visible: true,
+        opacity: 255u8,
+        width: w,
+        height: h,
+        offset_x: ox.to_i32(),
+        offset_y: oy.to_i32(),
+        pixels,
+    })
+}

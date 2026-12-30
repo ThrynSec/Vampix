@@ -80,6 +80,13 @@ priv fn make_test_shell(w: u32, h: u32) -> Shell {
         internal_clip_png: .None,
         internal_clip_x: 0i32,
         internal_clip_y: 0i32,
+        brushes_dirty: false,
+        sys_fonts: [],
+        show_font_picker: false,
+        font_search: ui.TextField { value: "" },
+        show_brush_picker: false,
+        renaming_brush: false,
+        brush_rename_field: ui.TextField { value: "" },
     }
 }
 
@@ -372,11 +379,17 @@ test "headless brush bar switches tip shape cleanly" {
     let sh = ui.Window.headless(ui.tokens.Theme.Dark)
     step_scene(mut w, app, mut sh)
 
-    let ws = ui.key("root").child("workspace")
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    let bp_card = root.child("brush-picker-overlay").child("brush-picker-pos").child("brush-picker-card")
     assert Model.brush_shape(app.model) == BrushShape.Round
-    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-shape-square"))
+    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-tip-btn"))
+    assert app.show_brush_picker
+    assert click_id(mut w, mut app, mut sh, bp_card.child("brush-shape-square"))
     assert Model.brush_shape(app.model) == BrushShape.Square
-    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-shape-flat"))
+    assert !app.show_brush_picker
+    assert click_id(mut w, mut app, mut sh, ws.child("brush-bar").child("brush-tip-btn"))
+    assert click_id(mut w, mut app, mut sh, bp_card.child("brush-shape-flat"))
     assert Model.brush_shape(app.model) == BrushShape.Flat
 
     // Clicking the brush size pill opens inline numeric input and updates size live.
@@ -627,9 +640,20 @@ test "headless text tool stamps text layer and size dialog switches physical uni
     let ws = root.child("workspace")
     assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("tool-dock-frame").child("tool-dock").child("tool-${Tool.Text}"))
     assert app.model.tool == Tool.Text
-    assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("text-stamp"))
+    // Click on canvas to create a live vector text layer, type directly, then click Done.
+    let .Some(cr) = w.rect_of(canvas_image_id()) else { assert false; return }
+    w.input_with(mut app, .Down { x: cr.x + 20.0f32, y: cr.y + 20.0f32 }, draw_workspace, on_workspace)
+    w.input_with(mut app, .Up { x: cr.x + 20.0f32, y: cr.y + 20.0f32 }, draw_workspace, on_workspace)
+    step_scene(mut w, app, mut sh)
     assert app.model.document.layers.len() == 2u64
-    assert app.model.document.layers[1].name == "Text: Vampix"
+    assert Model.is_editing_text(app.model)
+    update(mut app.model, .TextTypeChar(72u32))
+    update(mut app.model, .TextTypeChar(105u32))
+    assert app.model.document.layers[1].name == "Text: Hi"
+    w.invalidate()
+    step_scene(mut w, app, mut sh)
+    assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("text-done"))
+    assert !Model.is_editing_text(app.model)
 
     // Open Font Variations popover from the Frame Text bar, then close it.
     assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("text-vars-btn"))
@@ -651,4 +675,91 @@ test "headless text tool stamps text layer and size dialog switches physical uni
     assert click_id(mut w, mut app, mut sh, panel.child("dialog-unit-row").child("unit-${MeasureUnit.In}"))
     assert Model.dialog_unit(app.model) == MeasureUnit.In
     assert app.field_w.value == "4.00"
+}
+
+
+test "headless blend mode histogram layer fx dialog and filters menu work cleanly" {
+    let app = make_test_shell(64u32, 64u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    let studio = ws.child("main-zones").child("studio-dock-frame").child("studio-dock")
+
+    // Switch Right Studio to Histogram tab
+    assert click_id(mut w, mut app, mut sh, studio.child("studio-top-hdr").child("tab-histogram"))
+    assert app.top_studio_tab == 1u8
+
+    // Step Blend Mode from Normal -> Dissolve
+    assert click_id(mut w, mut app, mut sh, studio.child("layer-opacity-bar").child("blend-next"))
+    assert Model.active_blend_mode(app.model) == BlendMode.Dissolve
+
+    // Open Layer FX dialog from Layers footer and toggle Outer Shadow
+    assert click_id(mut w, mut app, mut sh, studio.child("layer-actions").child("layer-fx-btn"))
+    assert Model.dialog(app.model) == DialogKind.LayerFxDialog
+    let fx_panel = root.child("layer-fx-dialog").child("center").child("middle").child("panel")
+    assert click_id(mut w, mut app, mut sh, fx_panel.child("fx-outer-shadow"))
+    assert Model.active_layer_fx(app.model).outer_shadow
+    assert click_id(mut w, mut app, mut sh, fx_panel.child("fx-actions").child("fx-done"))
+    assert Model.dialog(app.model) == DialogKind.None
+
+    // Add Invert Adjustment via Layer dropdown
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-layer"))
+    let lmenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, lmenu.child("m-adj-inv"))
+    assert app.model.document.layers.len() == 2u64
+
+    // Add Live Gaussian Blur via Filters dropdown
+    assert click_id(mut w, mut app, mut sh, ws.child("title-bar").child("title-bar-left").child("menu-filters"))
+    let fmenu = root.child("top-menu-overlay").child("top-menu-pos").child("top-menu-panel")
+    assert click_id(mut w, mut app, mut sh, fmenu.child("m-f-gblur"))
+    assert app.model.document.layers.len() == 3u64
+}
+
+
+test "headless personas smart shapes snapshots and macro controls work cleanly" {
+    let app = make_test_shell(48u32, 48u32)
+    let w = ui.Scene.open<Action>(64u64, 1440.0f32, 960.0f32)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    step_scene(mut w, app, mut sh)
+
+    let root = ui.key("root")
+    let ws = root.child("workspace")
+    let p_bar = ws.child("persona-bar-wrap").child("persona-bar")
+
+    // Switch to Develop Persona and commit back to Photo
+    assert click_id(mut w, mut app, mut sh, p_bar.child("persona-${Persona.Develop}"))
+    assert app.model.persona == Persona.Develop
+    assert click_id(mut w, mut app, mut sh, ws.child("develop-bar").child("dev-commit"))
+    assert app.model.persona == Persona.Photo
+
+    // Switch to Tone Mapping Persona, pick Dramatic preset, and apply
+    assert click_id(mut w, mut app, mut sh, p_bar.child("persona-${Persona.ToneMapping}"))
+    assert app.model.persona == Persona.ToneMapping
+    assert click_id(mut w, mut app, mut sh, ws.child("tonemap-bar").child("tm-pr-${ToneMapPreset.Dramatic}"))
+    assert Model.tone_map_params(app.model).preset == ToneMapPreset.Dramatic
+    assert click_id(mut w, mut app, mut sh, ws.child("tonemap-bar").child("tm-commit"))
+    assert app.model.persona == Persona.Photo
+
+    // Switch to Export Persona and add a Slice
+    assert click_id(mut w, mut app, mut sh, p_bar.child("persona-${Persona.Export}"))
+    assert click_id(mut w, mut app, mut sh, ws.child("export-persona-bar").child("slice-add"))
+    assert Model.slice_count(app.model) == 1u64
+
+    // Create a Snapshot from the History Studio
+    let studio = ws.child("main-zones").child("studio-dock-frame").child("studio-dock")
+    assert click_id(mut w, mut app, mut sh, studio.child("history-list").child("hist-tools").child("snap-add"))
+    assert Model.snapshot_count(app.model) == 1u64
+
+    // Return to Photo Persona and open System Font Picker popover in Text tool
+    assert click_id(mut w, mut app, mut sh, p_bar.child("persona-${Persona.Photo}"))
+    assert click_id(mut w, mut app, mut sh, ws.child("main-zones").child("tool-dock-frame").child("tool-dock").child("tool-${Tool.Text}"))
+    assert click_id(mut w, mut app, mut sh, ws.child("text-bar").child("font-picker-btn"))
+    assert app.show_font_picker
+    assert click_id(mut w, mut app, mut sh, root.child("font-picker-overlay").child("font-picker-pos").child("font-picker-card").child("fp-hdr").child("fp-close"))
+    assert !app.show_font_picker
 }

@@ -1052,7 +1052,7 @@ test "shape tool draws square circle and triangle layers with undo and tool orde
     let decoded: Vec<Tool> = decode_tool_order(encoded.view_of())
     assert decoded.len() == order.len()
     assert decoded[0] == order[0]
-    assert decoded[decoded.len() - 1u64] == Tool.Shape
+    assert decoded[decoded.len() - 1u64] == Tool.Healing
 }
 
 
@@ -1184,4 +1184,334 @@ test "paint bucket gradient and cut selection respect marquee mask and undo clea
     update(mut m, .Undo)
     let (_, _, _, ua) = Document.sample_rgba(Model.document(m), 15u32, 15u32)
     assert ua == 255u8
+}
+
+
+test "new and open preserve previous tabs, delete clears selection, move clears marquee, and vector text edits live" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    assert Model.tab_count(m) == 1u64
+
+    // New Document opens a new tab instead of closing previous canvases.
+    update(mut m, .OpenNewDialog)
+    update(mut m, .SetDialogWidth(32u32))
+    update(mut m, .SetDialogHeight(32u32))
+    update(mut m, .ConfirmDialog)
+    assert Model.tab_count(m) == 2u64
+    assert m.document.width == 32u32
+
+    // Open image opens a new tab instead of closing previous canvases.
+    let small = Model.init(Document.empty_rgba(16u32, 16u32, 200u8, 50u8, 50u8, 255u8))
+    let png = Model.encode_png_bytes(small)?
+    assert Model.try_open_bytes(mut m, png.view_of(), "red.png")
+    assert Model.tab_count(m) == 3u64
+    assert m.document.width == 16u32
+
+    // Magic Wand select + DeleteSelection erases selected pixels and undoes cleanly.
+    update(mut m, .SelectTool(.FloodSelect))
+    update(mut m, .PointerDown(4i64, 4i64))
+    update(mut m, .PointerUp(4i64, 4i64))
+    assert m.has_selection
+    update(mut m, .DeleteSelection)
+    let (_, _, _, da) = Document.sample_rgba(Model.document(m), 4u32, 4u32)
+    assert da == 0u8
+    update(mut m, .Undo)
+    let (_, _, _, ra) = Document.sample_rgba(Model.document(m), 4u32, 4u32)
+    assert ra == 255u8
+
+    // Moving while a marquee is active clears the marquee on PointerUp.
+    update(mut m, .SelectTool(.Marquee))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerUp(12i64, 12i64))
+    assert m.has_selection
+    update(mut m, .SelectTool(.Move))
+    update(mut m, .BeginTransform(.Body, 6i64, 6i64))
+    update(mut m, .PointerMove(8i64, 8i64))
+    update(mut m, .PointerUp(8i64, 8i64))
+    assert !m.has_selection
+
+    // Direct on-canvas vector text typing + backspace + FinishTextEdit.
+    update(mut m, .SelectTool(.Text))
+    update(mut m, .PointerDown(2i64, 2i64))
+    update(mut m, .PointerUp(2i64, 2i64))
+    assert Model.is_editing_text(m)
+    update(mut m, .TextTypeChar(65u32))
+    update(mut m, .TextTypeChar(66u32))
+    update(mut m, .TextBackspace)
+    update(mut m, .TextTypeChar(67u32))
+    assert m.document.layers[1].name == "Text: AC"
+    update(mut m, .FinishTextEdit)
+    assert !Model.is_editing_text(m)
+}
+
+
+test "milestone 5 blend modes raster mask clipping mask and layer fx composite non-destructively" {
+    let m = Model.init(Document.empty_rgba(16u32, 16u32, 100u8, 100u8, 100u8, 255u8))
+    update(mut m, .AddLayer)
+    // Paint top layer solid (200, 50, 50)
+    update(mut m, .SetBrushColor(200u8, 50u8, 50u8, 255u8))
+    update(mut m, .SetBrushSize(40u32))
+    update(mut m, .PointerDown(8i64, 8i64))
+    update(mut m, .PointerUp(8i64, 8i64))
+
+    // Verify all 32 blend modes are enumerated and Multiply darkens (100 * 200 / 255 = ~78)
+    let all_bm: [BlendMode; 32] = all_blend_modes()
+    assert all_bm.len() == 32u64
+    update(mut m, .SetActiveBlendMode(.Multiply))
+    let (mr, _, _, ma) = Document.sample_rgba(Model.document(m), 8u32, 8u32)
+    assert ma == 255u8 && mr < 90u8 && mr > 65u8
+
+    // Screen lightens
+    update(mut m, .SetActiveBlendMode(.Screen))
+    let (sr, _, _, _) = Document.sample_rgba(Model.document(m), 8u32, 8u32)
+    assert sr > 200u8
+
+    // Raster mask + painting black hides masked region while leaving layer pixels intact
+    update(mut m, .SetActiveBlendMode(.Normal))
+    update(mut m, .AddRasterMask)
+    assert Model.active_has_mask(m) && Model.editing_mask(m)
+    update(mut m, .SetBrushColor(0u8, 0u8, 0u8, 255u8))
+    update(mut m, .SetBrushSize(6u32))
+    update(mut m, .PointerDown(8i64, 8i64))
+    update(mut m, .PointerUp(8i64, 8i64))
+    let (masked_r, _, _, _) = Document.sample_rgba(Model.document(m), 8u32, 8u32)
+    assert masked_r == 100u8
+
+    // Clipping mask toggle
+    update(mut m, .ToggleClipToBelow)
+    assert Model.active_clip_to_below(m)
+
+    // Layer FX: Color Overlay recolors non-destructively
+    update(mut m, .ToggleEditMask)
+    let fx = LayerFx { enabled: true, color_overlay: true, overlay_r: 20u8, overlay_g: 220u8, overlay_b: 40u8, overlay_a: 255u8 }
+    update(mut m, .SetLayerFx(fx))
+    let (_, fxg, _, _) = Document.sample_rgba(Model.document(m), 1u32, 1u32)
+    assert fxg > 180u8
+}
+
+
+test "milestone 6 non-destructive adjustment layers and live 64-bin histogram" {
+    let m = Model.init(Document.empty_rgba(16u32, 16u32, 200u8, 60u8, 40u8, 255u8))
+    // Add Invert adjustment layer -> (55, 195, 215)
+    update(mut m, .AddAdjustmentLayer(.Invert))
+    assert m.document.layers.len() == 2u64
+    let (ir, ig, ib, ia) = Document.sample_rgba(Model.document(m), 4u32, 4u32)
+    assert ia == 255u8 && ir == 55u8 && ig == 195u8 && ib == 215u8
+
+    // Add Black & White adjustment on top -> R == G == B
+    update(mut m, .AddAdjustmentLayer(.BlackAndWhite))
+    let (br, bg, bb, _) = Document.sample_rgba(Model.document(m), 4u32, 4u32)
+    assert br == bg && bg == bb
+
+    // Live Histogram reflects pixels accurately
+    let comp: Vec<u8> = Document.composite_rgba(Model.document(m))
+    let hist: HistogramData = compute_histogram(comp.view_of(), 16u32, 16u32)
+    assert hist.peak == 256u32
+}
+
+
+test "milestone 7 live filters frequency separation brush symmetry stabilizer and retouch tools" {
+    let m = Model.init(Document.empty_rgba(24u32, 24u32, 120u8, 120u8, 120u8, 255u8))
+    // Symmetry MirrorX paints both left and right sides simultaneously
+    update(mut m, .SetSymmetry(.MirrorX))
+    update(mut m, .SetStabilizer(.Window))
+    update(mut m, .SetBrushColor(250u8, 20u8, 20u8, 255u8))
+    update(mut m, .SetBrushSize(3u32))
+    update(mut m, .PointerDown(4i64, 12i64))
+    update(mut m, .PointerUp(4i64, 12i64))
+    let (lr, _, _, _) = Document.sample_rgba(Model.document(m), 4u32, 12u32)
+    let (rr, _, _, _) = Document.sample_rgba(Model.document(m), 20u32, 12u32)
+    assert lr > 200u8 && rr > 200u8
+
+    // Dodge tool brightens pixels
+    update(mut m, .SetSymmetry(.Off))
+    update(mut m, .SelectTool(.DodgeBurn))
+    update(mut m, .SetDodgeMode(.Dodge))
+    update(mut m, .PointerDown(12i64, 12i64))
+    update(mut m, .PointerUp(12i64, 12i64))
+    let (dr, _, _, _) = Document.sample_rgba(Model.document(m), 12u32, 12u32)
+    assert dr > 120u8
+
+    // Live Vignette filter adds a LiveFilter layer and darkens corners
+    update(mut m, .AddLiveFilterLayer(.Vignette))
+    assert m.document.layers.len() == 2u64
+    let (cr, _, _, _) = Document.sample_rgba(Model.document(m), 0u32, 0u32)
+    assert cr < 120u8
+
+    // Frequency Separation splits active pixel layer into Low + High Frequency (Linear Light) layers
+    update(mut m, .SelectLayer(0u64))
+    update(mut m, .ApplyFrequencySeparation)
+    assert m.document.layers.len() == 4u64
+    assert m.document.layers[3].blend_mode == .LinearLight
+}
+
+
+test "milestone 8 all 22 smart shapes pen curve rasterization and isometric grid snapping" {
+    let all22: [SmartShapeKind; 22] = all_smart_shapes()
+    assert all22.len() == 22u64
+    let m = Model.init(Document.blank(64u32, 64u32))
+
+    // Draw a Star smart shape
+    update(mut m, .SelectTool(.Shape))
+    update(mut m, .SetSmartShape(.Star))
+    update(mut m, .SetBrushColor(240u8, 180u8, 20u8, 255u8))
+    update(mut m, .PointerDown(8i64, 8i64))
+    update(mut m, .PointerMove(48i64, 48i64))
+    update(mut m, .PointerUp(48i64, 48i64))
+    assert m.document.layers.len() == 2u64
+    assert m.document.layers[1].name == "Shape: Star"
+    let (sr, _, _, sa) = Document.sample_rgba(Model.document(m), 28u32, 28u32)
+    assert sa == 255u8 && sr == 240u8
+
+    // Pen tool curve with grid snapping
+    update(mut m, .SetGridMode(.Square))
+    update(mut m, .ToggleSnapToGrid)
+    let (sx, sy) = snap_coord_to_grid(35i64, 61i64, .Square, 32u32, true)
+    assert sx == 32i64 && sy == 64i64
+    update(mut m, .ToggleSnapToGrid)
+
+    update(mut m, .SelectTool(.Pen))
+    update(mut m, .PointerDown(4i64, 4i64))
+    update(mut m, .PointerDown(32i64, 20i64))
+    update(mut m, .PointerDown(56i64, 56i64))
+    assert Model.pen_point_count(m) == 3u64
+    update(mut m, .CommitPenCurve(false))
+    assert m.document.layers.len() == 3u64
+    assert Model.pen_point_count(m) == 0u64
+}
+
+
+test "milestone 9 liquify develop bayer demosaic tone mapping and export slices" {
+    // Pure-Blood Bayer RGGB demosaicing produces valid RGBA8 output
+    let raw: Vec<u8> = Vec.filled(64u64, 180u8)
+    let rgb: Vec<u8> = demosaic_bayer_rggb(raw.view_of(), 8u32, 8u32)
+    assert rgb.len() == 256u64 && rgb[0] == 180u8 && rgb[3] == 255u8
+
+    let m = Model.init(Document.empty_rgba(24u32, 24u32, 100u8, 120u8, 140u8, 255u8))
+    // Liquify Persona warp + Reset
+    update(mut m, .SelectPersona(.Liquify))
+    update(mut m, .SetLiquifyBrush(.Twirl))
+    update(mut m, .PointerDown(12i64, 12i64))
+    update(mut m, .PointerMove(16i64, 14i64))
+    update(mut m, .PointerUp(16i64, 14i64))
+    update(mut m, .ResetLiquify)
+
+    // Develop Persona Exposure boost + Commit returns to Photo Persona
+    update(mut m, .SelectPersona(.Develop))
+    update(mut m, .SetDevelopExposure(1.0f32))
+    update(mut m, .CommitDevelop)
+    assert m.persona == .Photo
+    let (dr, _, _, _) = Document.sample_rgba(Model.document(m), 12u32, 12u32)
+    assert dr > 170u8
+
+    // Tone Mapping Persona B&W preset + Commit
+    update(mut m, .SelectPersona(.ToneMapping))
+    update(mut m, .SetToneMapPreset(.BlackAndWhite))
+    update(mut m, .CommitToneMap)
+    assert m.persona == .Photo
+    let (tr, tg, tb, _) = Document.sample_rgba(Model.document(m), 12u32, 12u32)
+    assert tr == tg && tg == tb
+
+    // Export Persona Slice @2x encoding
+    update(mut m, .SelectPersona(.Export))
+    update(mut m, .AddSliceFromLayer)
+    assert Model.slice_count(m) == 1u64
+    update(mut m, .SetSliceScale(0u64, 2u32))
+    let slice_bytes = match encode_export_slice(Model.document(m), m.slices[0], 90u32) {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    assert slice_bytes.len() > 24u64
+}
+
+
+test "milestone 10 hdr merge focus merge panorama live stack astro snapshots and batch macros" {
+    let m = Model.init(Document.empty_rgba(16u32, 16u32, 40u8, 40u8, 40u8, 255u8))
+    // Add a brighter second layer (200, 200, 200)
+    let bright_doc = Document.empty_rgba(16u32, 16u32, 200u8, 200u8, 200u8, 255u8)
+    let bright = Layer {
+        name: "Bright",
+        visible: true,
+        opacity: 255u8,
+        width: 16u32,
+        height: 16u32,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        pixels: bright_doc.layers[0].pixels.clone(),
+    }
+    m.document.layers.push(bright)
+
+    // Snapshot before computational merges
+    update(mut m, .CreateSnapshot)
+    assert Model.snapshot_count(m) == 1u64
+
+    // Live Stack Mean -> (40 + 200) / 2 = 120
+    update(mut m, .RunLiveStack(.Mean))
+    let (mr, _, _, _) = Document.sample_rgba(Model.document(m), 8u32, 8u32)
+    assert mr == 120u8
+
+    // HDR Merge, Focus Merge, Astro Stack
+    update(mut m, .RunHdrMerge)
+    update(mut m, .RunFocusMerge)
+    update(mut m, .RunAstroStack)
+    assert m.document.layers.len() == 6u64
+
+    // Restore Snapshot reverts cleanly to 2 layers
+    update(mut m, .RestoreSnapshot(0u64))
+    assert m.document.layers.len() == 2u64
+
+    // Panorama Stitch expands width beyond 16px
+    update(mut m, .RunPanoramaStitch)
+    assert m.document.width > 16u32
+
+    // Macro Recorder + Batch across multiple tabs
+    update(mut m, .NewTab)
+    assert Model.tab_count(m) == 2u64
+    update(mut m, .ToggleMacroRecord)
+    update(mut m, .AddAdjustmentLayer(.Invert))
+    update(mut m, .ToggleMacroRecord)
+    assert Model.macro_step_count(m) == 1u64
+    update(mut m, .RunBatchMacroAllTabs)
+    assert m.document.layers.len() == 3u64
+}
+
+
+test "custom brushes capture from layer stamp onto canvas persist round-trip and delete cleanly" {
+    let m = Model.init(Document.blank(40u32, 40u32))
+    // Paint a small red dot on layer 0 to use as a custom brush tip
+    update(mut m, .SetBrushColor(220u8, 40u8, 60u8, 255u8))
+    update(mut m, .SetBrushSize(8u32))
+    update(mut m, .PointerDown(16i64, 16i64))
+    update(mut m, .PointerUp(16i64, 16i64))
+
+    // Capture custom brush from active layer
+    update(mut m, .CreateCustomBrushFromSelection)
+    assert Model.custom_brush_count(m) == 1u64
+    assert Model.active_custom_brush_index(m) == .Some(0u64)
+
+    // Add a fresh transparent layer and stamp with the custom brush in blue
+    update(mut m, .AddLayer)
+    update(mut m, .SetBrushColor(40u8, 120u8, 240u8, 255u8))
+    update(mut m, .SetBrushSize(12u32))
+    update(mut m, .PointerDown(28i64, 28i64))
+    update(mut m, .PointerUp(28i64, 28i64))
+    let (_, _, sb, sa) = Document.sample_rgba(Model.document(m), 28u32, 28u32)
+    assert sa > 100u8 && sb > 200u8
+
+    // Rename custom brush and round-trip binary persistence (.vampix-brushes.vbr)
+    update(mut m, .RenameActiveCustomBrush("Ink Stamp"))
+    assert Model.active_custom_brush_name(m) == "Ink Stamp"
+    let encoded: Vec<u8> = encode_custom_brushes(m.custom_brushes.view_of())
+    let decoded: Vec<CustomBrush> = decode_custom_brushes(encoded.view_of())
+    assert decoded.len() == 1u64
+    assert decoded[0].name == "Ink Stamp"
+    assert decoded[0].width > 0u32 && decoded[0].height > 0u32
+
+    // Delete custom brush
+    update(mut m, .DeleteActiveCustomBrush)
+    assert Model.custom_brush_count(m) == 0u64
+    assert Model.active_custom_brush_index(m) == .None
+
+    // Verify case-insensitive font search helper
+    assert str_contains_ci("Segoe UI Semibold", "segoe")
+    assert !str_contains_ci("Consolas", "arial")
 }

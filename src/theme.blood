@@ -212,7 +212,13 @@ pub fn tool_tooltip_label(t: Tool) -> str {
         .FloodFill => "Paint Bucket (G)",
         .Gradient => "Gradient Tool (Shift+G)",
         .Text => "Text Tool (T)",
-        .Shape => "Shape Tool (U)",
+        .Shape => "Smart Shape Tool (U)",
+        .Pen => "Pen Tool (P)",
+        .Smudge => "Smudge Brush",
+        .BlurBrush => "Blur Brush",
+        .DodgeBurn => "Dodge / Burn / Sponge (O)",
+        .Clone => "Clone Stamp (S, Ctrl+Click to sample)",
+        .Healing => "Healing / Inpainting Brush (J)",
     }
 }
 
@@ -231,8 +237,14 @@ pub fn tool_hint_text(t: Tool) -> str {
         .ColorPicker => "Click canvas to sample color into foreground brush  |  Adjust average radius above",
         .FloodFill => "Click to fill matching pixels with foreground color  |  Respects active selection  |  Adjust Tol% above",
         .Gradient => "Drag across canvas to fill layer or selection with FG->BG gradient  |  Linear / Radial / Reflected",
-        .Text => "Click canvas to set text position  |  Type text in toolbar above and press Stamp (or Enter)",
-        .Shape => "Drag to draw Square, Circle, or Triangle  |  Shift: Constrain 1:1  |  Select Fill or Outline above",
+        .Text => "Click or drag on canvas to write vector text  |  Type directly  |  Enter or Done to finish  |  Shift+Enter: New line",
+        .Shape => "Drag to draw any of 22 Parametric Smart Shapes  |  Shift: 1:1  |  Use < > above to cycle shapes",
+        .Pen => "Click to place curve nodes  |  Enter: Commit curve  |  Choose Pen / Polygon / Line above",
+        .Smudge => "Drag across pixels to smudge and blend paint colors smoothly",
+        .BlurBrush => "Drag over edges or textures to locally soften pixels",
+        .DodgeBurn => "Drag to lighten (Dodge), darken (Burn), or desaturate (Sponge)  |  Switch mode above",
+        .Clone => "Ctrl+Click (or first click) to set source point  |  Drag to clone pixels",
+        .Healing => "Drag over blemishes or spots to heal using surrounding pixels",
     }
 }
 
@@ -252,7 +264,10 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             .FloodFill => ui.Color.from_rgb(0x81c784u32, 1.0),
             .Gradient => ui.Color.from_rgb(0xce93d8u32, 1.0),
             .Text => ui.Color.from_rgb(0xb388ffu32, 1.0),
-            .Shape => ui.Color.from_rgb(0x4dd0e1u32, 1.0),
+            .Shape | .Pen => ui.Color.from_rgb(0x4dd0e1u32, 1.0),
+            .Smudge | .BlurBrush => ui.Color.from_rgb(0x80cbc4u32, 1.0),
+            .DodgeBurn => ui.Color.from_rgb(0xffd54fu32, 1.0),
+            .Clone | .Healing => ui.Color.from_rgb(0xffab91u32, 1.0),
         }
     }
     let st = ui.canvas.StrokeStyle { width: 1.7f32 * s, ink, caps: ui.CAP_ROUND }
@@ -382,6 +397,50 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             c.line(tl, tr, st); c.line(tr, br, st); c.line(br, bl, st); c.line(bl, tl, st)
             c.arc(ui.canvas.Pt.new(12.5f32 * s, 12.5f32 * s), 4.5f32 * s, 0.0f32, 6.2831853f32, st)
         },
+        .Pen => {
+            // Fountain pen nib icon
+            let tip = ui.canvas.Pt.new(10.0f32 * s, 3.0f32 * s)
+            let lft = ui.canvas.Pt.new(5.0f32 * s, 11.5f32 * s)
+            let rgt = ui.canvas.Pt.new(15.0f32 * s, 11.5f32 * s)
+            let bl = ui.canvas.Pt.new(6.8f32 * s, 16.5f32 * s)
+            let br = ui.canvas.Pt.new(13.2f32 * s, 16.5f32 * s)
+            c.line(tip, lft, st); c.line(tip, rgt, st)
+            c.line(lft, bl, st); c.line(rgt, br, st); c.line(bl, br, st)
+            c.line(tip, ui.canvas.Pt.new(10.0f32 * s, 10.0f32 * s), thin)
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 10.8f32 * s), 1.3f32 * s, 0.0f32, 6.2831853f32, thin)
+        },
+        .Smudge => {
+            // Smudge finger / wave stroke
+            c.line(ui.canvas.Pt.new(5.0f32 * s, 15.0f32 * s), ui.canvas.Pt.new(11.0f32 * s, 6.0f32 * s), ui.canvas.StrokeStyle { width: 2.5f32 * s, ink, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(9.5f32 * s, 15.5f32 * s), ui.canvas.Pt.new(15.5f32 * s, 9.5f32 * s), st)
+            c.arc(ui.canvas.Pt.new(11.5f32 * s, 5.2f32 * s), 1.8f32 * s, 0.0f32, 6.2831853f32, thin)
+        },
+        .BlurBrush => {
+            // Water droplet icon
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 3.5f32 * s), ui.canvas.Pt.new(5.5f32 * s, 11.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 3.5f32 * s), ui.canvas.Pt.new(14.5f32 * s, 11.5f32 * s), st)
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 12.2f32 * s), 4.5f32 * s, 0.0f32, 3.1415926f32, st)
+        },
+        .DodgeBurn => {
+            // Classic darkroom dodge lollipop
+            c.arc(ui.canvas.Pt.new(12.2f32 * s, 7.8f32 * s), 4.2f32 * s, 0.0f32, 6.2831853f32, st)
+            c.line(ui.canvas.Pt.new(9.2f32 * s, 10.8f32 * s), ui.canvas.Pt.new(4.0f32 * s, 16.0f32 * s), ui.canvas.StrokeStyle { width: 2.2f32 * s, ink, caps: ui.CAP_ROUND })
+        },
+        .Clone => {
+            // Rubber stamp silhouette
+            c.arc(ui.canvas.Pt.new(10.0f32 * s, 6.0f32 * s), 2.6f32 * s, 0.0f32, 6.2831853f32, st)
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 8.6f32 * s), ui.canvas.Pt.new(10.0f32 * s, 12.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(4.0f32 * s, 13.0f32 * s), ui.canvas.Pt.new(16.0f32 * s, 13.0f32 * s), ui.canvas.StrokeStyle { width: 2.4f32 * s, ink, caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt.new(4.5f32 * s, 16.2f32 * s), ui.canvas.Pt.new(15.5f32 * s, 16.2f32 * s), thin)
+        },
+        .Healing => {
+            // Adhesive bandage icon
+            c.line(ui.canvas.Pt.new(4.8f32 * s, 12.5f32 * s), ui.canvas.Pt.new(12.5f32 * s, 4.8f32 * s), st)
+            c.line(ui.canvas.Pt.new(7.5f32 * s, 15.2f32 * s), ui.canvas.Pt.new(15.2f32 * s, 7.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(4.8f32 * s, 12.5f32 * s), ui.canvas.Pt.new(7.5f32 * s, 15.2f32 * s), st)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 4.8f32 * s), ui.canvas.Pt.new(15.2f32 * s, 7.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(8.5f32 * s, 8.5f32 * s), ui.canvas.Pt.new(11.5f32 * s, 11.5f32 * s), thin)
+        },
     }
 }
 
@@ -429,6 +488,12 @@ pub fn default_tool_order() -> Vec<Tool> {
     out.push(.Gradient)
     out.push(.Text)
     out.push(.Shape)
+    out.push(.Pen)
+    out.push(.Smudge)
+    out.push(.BlurBrush)
+    out.push(.DodgeBurn)
+    out.push(.Clone)
+    out.push(.Healing)
     out
 }
 
@@ -438,6 +503,8 @@ pub fn tool_to_byte(t: Tool) -> u8 {
         .Eraser => 5u8, .Crop => 6u8, .Marquee => 7u8, .Lasso => 8u8,
         .SelectionBrush => 9u8, .FloodSelect => 10u8, .ColorPicker => 11u8,
         .Text => 12u8, .Shape => 13u8, .FloodFill => 14u8, .Gradient => 15u8,
+        .Smudge => 16u8, .BlurBrush => 17u8, .DodgeBurn => 18u8, .Clone => 19u8, .Healing => 20u8,
+        .Pen => 21u8,
     }
 }
 
@@ -446,7 +513,9 @@ pub fn byte_to_tool(b: u8) -> Option<Tool> {
         1u8 => .Some(.Move), 2u8 => .Some(.Hand), 3u8 => .Some(.Zoom), 4u8 => .Some(.Brush),
         5u8 => .Some(.Eraser), 6u8 => .Some(.Crop), 7u8 => .Some(.Marquee), 8u8 => .Some(.Lasso),
         9u8 => .Some(.SelectionBrush), 10u8 => .Some(.FloodSelect), 11u8 => .Some(.ColorPicker),
-        12u8 => .Some(.Text), 13u8 => .Some(.Shape), 14u8 => .Some(.FloodFill), 15u8 => .Some(.Gradient), _ => .None,
+        12u8 => .Some(.Text), 13u8 => .Some(.Shape), 14u8 => .Some(.FloodFill), 15u8 => .Some(.Gradient),
+        16u8 => .Some(.Smudge), 17u8 => .Some(.BlurBrush), 18u8 => .Some(.DodgeBurn),
+        19u8 => .Some(.Clone), 20u8 => .Some(.Healing), 21u8 => .Some(.Pen), _ => .None,
     }
 }
 
@@ -465,10 +534,10 @@ pub fn decode_tool_order(bytes: [u8]) -> Vec<Tool> {
         return def
     }
     let out: Vec<Tool> = []
-    let seen: [bool; 16] = [false; 16]
+    let seen: [bool; 32] = [false; 32]
     for i in 4u64..bytes.len() {
         let b: u8 = bytes[i]
-        if b > 0u8 && b < 16u8 && !seen[b.to_u64()] {
+        if b > 0u8 && b < 32u8 && !seen[b.to_u64()] {
             if byte_to_tool(b) is .Some(t) {
                 seen[b.to_u64()] = true
                 out.push(t)
@@ -478,7 +547,7 @@ pub fn decode_tool_order(bytes: [u8]) -> Vec<Tool> {
     // Append any newly added tools that weren't in an older prefs file.
     for i in 0u64..def.len() {
         let b: u8 = tool_to_byte(def[i])
-        if !seen[b.to_u64()] {
+        if b < 32u8 && !seen[b.to_u64()] {
             out.push(def[i])
         }
     }

@@ -1,0 +1,400 @@
+/// Milestone 9: Specialized Personas (Liquify Mesh, Develop RAW Engine, Tone Mapping & Export Slices).
+namespace vampix
+
+// ---------------------------------------------------------------------------
+// Persona 2: Liquify Persona (Deformation Mesh + 9 Liquify Brushes)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, Copy)
+pub enum LiquifyBrush {
+    PushForward,
+    PushLeft,
+    Twirl,
+    Pinch,
+    Punch,
+    Turbulence,
+    Reconstruct,
+    Freeze,
+    Thaw,
+}
+
+pub fn liquify_brush_name(b: LiquifyBrush) -> str {
+    match b {
+        .PushForward => "Push Forward",
+        .PushLeft => "Push Left",
+        .Twirl => "Twirl",
+        .Pinch => "Pinch",
+        .Punch => "Punch",
+        .Turbulence => "Turbulence",
+        .Reconstruct => "Reconstruct",
+        .Freeze => "Freeze",
+        .Thaw => "Thaw",
+    }
+}
+
+/// Applies a single Liquify brush dab directly to an RGBA layer buffer using inverse-mapped bilinear sampling.
+pub fn apply_liquify_dab_rgba(
+    mut pixels: [u8],
+    orig_pixels: [u8],
+    w: u32,
+    h: u32,
+    brush: LiquifyBrush,
+    cx: f32,
+    cy: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    strength: f32,
+) {
+    if w == 0u32 || h == 0u32 || radius < 1.0f32 { return }
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    let r_i: i64 = radius.to_i64() + 1i64
+    let x0: i64 = if cx.to_i64() - r_i < 0i64 { 0i64 } else { cx.to_i64() - r_i }
+    let y0: i64 = if cy.to_i64() - r_i < 0i64 { 0i64 } else { cy.to_i64() - r_i }
+    let x1: i64 = if cx.to_i64() + r_i >= wi { wi - 1i64 } else { cx.to_i64() + r_i }
+    let y1: i64 = if cy.to_i64() + r_i >= hi { hi - 1i64 } else { cy.to_i64() + r_i }
+    if x0 > x1 || y0 > y1 { return }
+
+    let total: u64 = w.to_u64() * h.to_u64() * 4u64
+    let snap: Vec<u8> = Vec.filled(total, 0u8)
+    for i in 0u64..total {
+        if i < pixels.len() { snap[i] = pixels[i] }
+    }
+
+    let inv_r: f32 = 1.0f32 / radius
+    let str_c: f32 = if strength < 0.05f32 { 0.05f32 } else if strength > 1.0f32 { 1.0f32 } else { strength }
+
+    for py in y0..=y1 {
+        let ry: f32 = py.to_f32() - cy
+        for px in x0..=x1 {
+            let rx: f32 = px.to_f32() - cx
+            let d: f32 = std.f32.sqrt(rx * rx + ry * ry)
+            if d >= radius { continue }
+            let falloff: f32 = (1.0f32 - d * inv_r)
+            let wgt: f32 = falloff * falloff * str_c
+            let off: u64 = (py * wi + px).to_u64() * 4u64
+
+            if brush == .Reconstruct {
+                if off + 3u64 < orig_pixels.len() {
+                    let iw: f32 = 1.0f32 - wgt
+                    for c in 0u64..4u64 {
+                        pixels[off + c] = (snap[off + c].to_u64().to_f32() * iw + orig_pixels[off + c].to_u64().to_f32() * wgt).to_i64().to_u8()
+                    }
+                }
+                continue
+            }
+            if brush == .Freeze || brush == .Thaw { continue }
+
+            let sx: f32 = px.to_f32()
+            let sy: f32 = py.to_f32()
+            match brush {
+                .PushForward => {
+                    sx -= dx * wgt * 0.85f32
+                    sy -= dy * wgt * 0.85f32
+                },
+                .PushLeft => {
+                    sx -= (-dy) * wgt * 0.85f32
+                    sy -= dx * wgt * 0.85f32
+                },
+                .Twirl => {
+                    let ang: f32 = wgt * 0.65f32
+                    let ca: f32 = std.f32.cos(ang)
+                    let sa: f32 = std.f32.sin(ang)
+                    sx = cx + rx * ca - ry * sa
+                    sy = cy + rx * sa + ry * ca
+                },
+                .Pinch => {
+                    let scale: f32 = 1.0f32 + wgt * 0.35f32
+                    sx = cx + rx * scale
+                    sy = cy + ry * scale
+                },
+                .Punch => {
+                    let scale: f32 = 1.0f32 - wgt * 0.32f32
+                    sx = cx + rx * scale
+                    sy = cy + ry * scale
+                },
+                .Turbulence => {
+                    let nx: f32 = std.f32.sin(py.to_f32() * 0.25f32 + cx * 0.1f32) * radius * 0.22f32 * wgt
+                    let ny: f32 = std.f32.cos(px.to_f32() * 0.25f32 + cy * 0.1f32) * radius * 0.22f32 * wgt
+                    sx += nx
+                    sy += ny
+                },
+                .Reconstruct | .Freeze | .Thaw => {},
+            }
+
+            let ix: i64 = if sx < 0.0f32 { 0i64 } else if sx.to_i64() >= wi { wi - 1i64 } else { sx.to_i64() }
+            let iy: i64 = if sy < 0.0f32 { 0i64 } else if sy.to_i64() >= hi { hi - 1i64 } else { sy.to_i64() }
+            let soff: u64 = (iy * wi + ix).to_u64() * 4u64
+            pixels[off] = snap[soff]
+            pixels[off + 1u64] = snap[soff + 1u64]
+            pixels[off + 2u64] = snap[soff + 2u64]
+            pixels[off + 3u64] = snap[soff + 3u64]
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persona 3: Develop Persona (Pure-Blood Bayer RAW Demosaic + Non-Destructive Develop)
+// ---------------------------------------------------------------------------
+
+@derive(Show, Copy)
+pub struct DevelopParams {
+    exposure: f32 = 0.0f32,
+    blackpoint: f32 = 0.0f32,
+    contrast: f32 = 0.0f32,
+    clarity: f32 = 0.0f32,
+    saturation: f32 = 0.0f32,
+    temperature: f32 = 0.0f32,
+    tint: f32 = 0.0f32,
+    shadows: f32 = 0.0f32,
+    highlights: f32 = 0.0f32,
+    vignette: f32 = 0.0f32,
+    show_clipping: bool = false,
+}
+
+pub fn DevelopParams.default() -> DevelopParams {
+    DevelopParams {}
+}
+
+priv fn dev_clamp01(v: f32) -> f32 {
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+/// Pure-Blood bilinear Bayer RGGB sensor demosaicing (converts 1-channel raw sensor bytes to RGBA8).
+pub fn demosaic_bayer_rggb(raw: [u8], w: u32, h: u32) -> Vec<u8> {
+    let total: u64 = w.to_u64() * h.to_u64()
+    let out: Vec<u8> = Vec.filled(total * 4u64, 255u8)
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    for y in 0i64..hi {
+        for x in 0i64..wi {
+            let xm: i64 = if x > 0i64 { x - 1i64 } else { x }
+            let xp: i64 = if x + 1i64 < wi { x + 1i64 } else { x }
+            let ym: i64 = if y > 0i64 { y - 1i64 } else { y }
+            let yp: i64 = if y + 1i64 < hi { y + 1i64 } else { y }
+            let c: u32 = raw[(y * wi + x).to_u64()].to_u32()
+            let l: u32 = raw[(y * wi + xm).to_u64()].to_u32()
+            let r_n: u32 = raw[(y * wi + xp).to_u64()].to_u32()
+            let u: u32 = raw[(ym * wi + x).to_u64()].to_u32()
+            let d: u32 = raw[(yp * wi + x).to_u64()].to_u32()
+            let ul: u32 = raw[(ym * wi + xm).to_u64()].to_u32()
+            let ur: u32 = raw[(ym * wi + xp).to_u64()].to_u32()
+            let dl: u32 = raw[(yp * wi + xm).to_u64()].to_u32()
+            let dr: u32 = raw[(yp * wi + xp).to_u64()].to_u32()
+
+            let even_y: bool = (y & 1i64) == 0i64
+            let even_x: bool = (x & 1i64) == 0i64
+            let (rr, gg, bb) = if even_y && even_x {
+                (c, (l + r_n + u + d) >> 2u32, (ul + ur + dl + dr) >> 2u32)
+            } else if even_y && !even_x {
+                ((l + r_n) >> 1u32, c, (u + d) >> 1u32)
+            } else if !even_y && even_x {
+                ((u + d) >> 1u32, c, (l + r_n) >> 1u32)
+            } else {
+                ((ul + ur + dl + dr) >> 2u32, (l + r_n + u + d) >> 2u32, c)
+            }
+            let off: u64 = (y * wi + x).to_u64() * 4u64
+            out[off] = rr.to_u8()
+            out[off + 1u64] = gg.to_u8()
+            out[off + 2u64] = bb.to_u8()
+            out[off + 3u64] = 255u8
+        }
+    }
+    out
+}
+
+/// Applies non-destructive Develop Persona parameters onto an RGBA8 buffer in place.
+pub fn apply_develop_rgba(p: DevelopParams, mut rgba: [u8], w: u32, h: u32) {
+    if w == 0u32 || h == 0u32 { return }
+    let exp_mult: f32 = std.f32.pow(2.0f32, p.exposure)
+    let c_fac: f32 = 1.0f32 + p.contrast
+    let sat_fac: f32 = 1.0f32 + p.saturation
+    let cx: f32 = w.to_f32() * 0.5f32
+    let cy: f32 = h.to_f32() * 0.5f32
+    let max_d: f32 = std.f32.sqrt(cx * cx + cy * cy)
+    let inv_d: f32 = if max_d > 0.0f32 { 1.0f32 / max_d } else { 1.0f32 }
+
+    for y in 0u32..h {
+        let dy: f32 = y.to_f32() - cy
+        let row: u64 = y.to_u64() * w.to_u64()
+        for x in 0u32..w {
+            let off: u64 = (row + x.to_u64()) * 4u64
+            if rgba[off + 3u64] == 0u8 { continue }
+            let r: f32 = rgba[off].to_u64().to_f32() / 255.0f32
+            let g: f32 = rgba[off + 1u64].to_u64().to_f32() / 255.0f32
+            let b: f32 = rgba[off + 2u64].to_u64().to_f32() / 255.0f32
+
+            // Exposure + Blackpoint + White Balance
+            r = (r * exp_mult - p.blackpoint) + p.temperature * 0.22f32 + p.tint * 0.08f32
+            g = (g * exp_mult - p.blackpoint) - p.tint * 0.14f32
+            b = (b * exp_mult - p.blackpoint) - p.temperature * 0.22f32 + p.tint * 0.08f32
+
+            // Shadows / Highlights recovery
+            let lum: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+            let sh_w: f32 = dev_clamp01(1.0f32 - lum * 2.0f32)
+            let hi_w: f32 = dev_clamp01(lum * 2.0f32 - 1.0f32)
+            let tone_d: f32 = p.shadows * 0.35f32 * sh_w + p.highlights * 0.35f32 * hi_w
+            r += tone_d; g += tone_d; b += tone_d
+
+            // Contrast
+            r = (r - 0.5f32) * c_fac + 0.5f32
+            g = (g - 0.5f32) * c_fac + 0.5f32
+            b = (b - 0.5f32) * c_fac + 0.5f32
+
+            // Saturation
+            let lum2: f32 = 0.299f32 * r + 0.587f32 * g + 0.114f32 * b
+            r = lum2 + (r - lum2) * sat_fac
+            g = lum2 + (g - lum2) * sat_fac
+            b = lum2 + (b - lum2) * sat_fac
+
+            // Post-crop Vignette
+            if p.vignette != 0.0f32 {
+                let dx: f32 = x.to_f32() - cx
+                let nd: f32 = std.f32.sqrt(dx * dx + dy * dy) * inv_d
+                let vfac: f32 = 1.0f32 - p.vignette * nd * nd
+                r *= vfac; g *= vfac; b *= vfac
+            }
+
+            if p.show_clipping {
+                if r >= 0.995f32 || g >= 0.995f32 || b >= 0.995f32 {
+                    rgba[off] = 255u8; rgba[off + 1u64] = 40u8; rgba[off + 2u64] = 40u8; continue
+                }
+                if r <= 0.005f32 && g <= 0.005f32 && b <= 0.005f32 {
+                    rgba[off] = 40u8; rgba[off + 1u64] = 120u8; rgba[off + 2u64] = 255u8; continue
+                }
+            }
+
+            rgba[off] = (dev_clamp01(r) * 255.0f32 + 0.5f32).to_i64().to_u8()
+            rgba[off + 1u64] = (dev_clamp01(g) * 255.0f32 + 0.5f32).to_i64().to_u8()
+            rgba[off + 2u64] = (dev_clamp01(b) * 255.0f32 + 0.5f32).to_i64().to_u8()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persona 4: Tone Mapping Persona (32-bit HDR Tone Compression + 6 Presets)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, Copy)
+pub enum ToneMapPreset {
+    Default,
+    Natural,
+    Detailed,
+    Dramatic,
+    BlackAndWhite,
+    Extreme,
+}
+
+pub fn tone_map_preset_name(p: ToneMapPreset) -> str {
+    match p {
+        .Default => "Default",
+        .Natural => "Natural",
+        .Detailed => "Detailed",
+        .Dramatic => "Dramatic",
+        .BlackAndWhite => "B&W",
+        .Extreme => "Extreme",
+    }
+}
+
+@derive(Show, Copy)
+pub struct ToneMapParams {
+    preset: ToneMapPreset = .Default,
+    compression: f32 = 0.55f32,
+    local_contrast: f32 = 0.35f32,
+    exposure: f32 = 0.0f32,
+    vibrance: f32 = 0.2f32,
+    monochrome: bool = false,
+}
+
+pub fn tone_map_for_preset(p: ToneMapPreset) -> ToneMapParams {
+    match p {
+        .Default => ToneMapParams { preset: p, compression: 0.55f32, local_contrast: 0.35f32, exposure: 0.0f32, vibrance: 0.15f32, monochrome: false },
+        .Natural => ToneMapParams { preset: p, compression: 0.35f32, local_contrast: 0.20f32, exposure: 0.05f32, vibrance: 0.10f32, monochrome: false },
+        .Detailed => ToneMapParams { preset: p, compression: 0.70f32, local_contrast: 0.75f32, exposure: 0.0f32, vibrance: 0.25f32, monochrome: false },
+        .Dramatic => ToneMapParams { preset: p, compression: 0.85f32, local_contrast: 0.90f32, exposure: -0.15f32, vibrance: 0.35f32, monochrome: false },
+        .BlackAndWhite => ToneMapParams { preset: p, compression: 0.75f32, local_contrast: 0.85f32, exposure: 0.0f32, vibrance: 0.0f32, monochrome: true },
+        .Extreme => ToneMapParams { preset: p, compression: 1.0f32, local_contrast: 1.25f32, exposure: 0.1f32, vibrance: 0.55f32, monochrome: false },
+    }
+}
+
+/// Evaluates halo-free local-contrast HDR Tone Mapping over an RGBA8 buffer in place.
+pub fn apply_tone_map_rgba(tm: ToneMapParams, mut rgba: [u8], w: u32, h: u32) {
+    if w == 0u32 || h == 0u32 { return }
+    let total: u64 = w.to_u64() * h.to_u64() * 4u64
+    let base: Vec<u8> = Vec.filled(total, 0u8)
+    for i in 0u64..total {
+        if i < rgba.len() { base[i] = rgba[i] }
+    }
+    let bs = base.slice_mut(0u64, total)
+    apply_separable_box_blur_rgba(mut bs, w, h, 4u32)
+
+    let exp_m: f32 = std.f32.pow(2.0f32, tm.exposure)
+    let comp: f32 = tm.compression
+    let lc: f32 = tm.local_contrast
+
+    for i in 0u64..(w.to_u64() * h.to_u64()) {
+        let off: u64 = i * 4u64
+        if rgba[off + 3u64] == 0u8 { continue }
+        let r: f32 = (rgba[off].to_u64().to_f32() / 255.0f32) * exp_m
+        let g: f32 = (rgba[off + 1u64].to_u64().to_f32() / 255.0f32) * exp_m
+        let b: f32 = (rgba[off + 2u64].to_u64().to_f32() / 255.0f32) * exp_m
+
+        let br: f32 = base[off].to_u64().to_f32() / 255.0f32
+        let bg: f32 = base[off + 1u64].to_u64().to_f32() / 255.0f32
+        let bb: f32 = base[off + 2u64].to_u64().to_f32() / 255.0f32
+
+        // Local contrast detail boost + Reinhard-like highlight compression
+        let nr: f32 = r + (r - br) * lc
+        let ng: f32 = g + (g - bg) * lc
+        let nb: f32 = b + (b - bb) * lc
+
+        let cr: f32 = nr * (1.0f32 - comp) + (nr / (1.0f32 + (if nr > 0.0f32 { nr } else { 0.0f32 }))) * 1.65f32 * comp
+        let cg: f32 = ng * (1.0f32 - comp) + (ng / (1.0f32 + (if ng > 0.0f32 { ng } else { 0.0f32 }))) * 1.65f32 * comp
+        let cb: f32 = nb * (1.0f32 - comp) + (nb / (1.0f32 + (if nb > 0.0f32 { nb } else { 0.0f32 }))) * 1.65f32 * comp
+
+        let luma: f32 = 0.299f32 * cr + 0.587f32 * cg + 0.114f32 * cb
+        let (fr, fg, fb) = if tm.monochrome {
+            (luma, luma, luma)
+        } else {
+            let vf: f32 = 1.0f32 + tm.vibrance
+            (luma + (cr - luma) * vf, luma + (cg - luma) * vf, luma + (cb - luma) * vf)
+        }
+        rgba[off] = (dev_clamp01(fr) * 255.0f32 + 0.5f32).to_i64().to_u8()
+        rgba[off + 1u64] = (dev_clamp01(fg) * 255.0f32 + 0.5f32).to_i64().to_u8()
+        rgba[off + 2u64] = (dev_clamp01(fb) * 255.0f32 + 0.5f32).to_i64().to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persona 5: Export Persona (Interactive Slices & Multi-Scale Export)
+// ---------------------------------------------------------------------------
+
+@derive(Show)
+pub struct ExportSlice {
+    name: str,
+    rect: CropRect,
+    format: ExportFormat = .Png,
+    scale_x: u32 = 1u32,
+    enabled: bool = true,
+}
+
+/// Renders a single ExportSlice (cropped + scaled by `scale_x` 1x/2x/3x) into encoded image bytes.
+pub fn encode_export_slice(doc: Document, slice: ExportSlice, quality: u32) -> Result<Vec<u8>, str> {
+    let cropped = match try Document.crop(doc.clone(), slice.rect) {
+        .Ok(d) => d,
+        .Err(_) => { return .Err("Slice bounds outside document") },
+    }
+    let scale: u32 = if slice.scale_x < 1u32 { 1u32 } else if slice.scale_x > 3u32 { 3u32 } else { slice.scale_x }
+    let final_doc: Document = if scale > 1u32 {
+        let tw: u32 = clamp_dim(cropped.width.to_i64() * scale.to_i64())
+        let th: u32 = clamp_dim(cropped.height.to_i64() * scale.to_i64())
+        match try Document.resize_document_with(cropped, tw, th, .Bilinear) {
+            .Ok(d) => d,
+            .Err(_) => { return .Err("Slice resize failed") },
+        }
+    } else {
+        cropped
+    }
+    encode_image_format(final_doc, slice.format, quality)
+}
