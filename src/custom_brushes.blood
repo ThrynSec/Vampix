@@ -407,11 +407,11 @@ pub fn decode_abr_brushes(base_name: str, bytes: [u8]) -> Vec<CustomBrush> {
                         },
                     }
                     if decoded2 is .Some(cb) { out.push(cb) }
-                    let padded: u64 = (bsize + 3u64) & (0u64 - 4u64)
+                    let padded: u64 = ((bsize + 3u64) / 4u64) * 4u64
                     p = entry_start + padded
                 }
             }
-            let sec_padded: u64 = (sec_len + 3u64) & (0u64 - 4u64)
+            let sec_padded: u64 = ((sec_len + 3u64) / 4u64) * 4u64
             pos = sec_start + sec_padded
         }
         return out
