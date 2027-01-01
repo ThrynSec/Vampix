@@ -7,6 +7,7 @@ pub enum StudioTheme {
     VampixRed,
     StudioBlue,
     VampixLight,
+    ClassicCs6,
 }
 
 @derive(Eq, Show, Copy)
@@ -28,6 +29,7 @@ pub fn studio_theme_name(t: StudioTheme) -> str {
         .VampixRed => "Vampix Red",
         .StudioBlue => "Studio Blue",
         .VampixLight => "Vampix Light",
+        .ClassicCs6 => "Classic CS6",
     }
 }
 
@@ -141,6 +143,24 @@ pub fn studio_palette_for(theme: StudioTheme, backdrop_gray: u8, ui_gamma: u8) -
             tooltip_bg: ui.Color.from_rgb(0x1b1c22u32, 0.96),
             tooltip_text: ui.Color.from_rgb(0xffffffu32, 1.0),
         },
+        .ClassicCs6 => StudioPalette {
+            chrome_bg: rgb_gamma(0xd4u8, 0xd4u8, 0xd4u8, ui_gamma),
+            chrome_grad_a: rgb_gamma(0xdcu8, 0xdcu8, 0xdcu8, ui_gamma),
+            chrome_grad_b: rgb_gamma(0xd4u8, 0xd4u8, 0xd4u8, ui_gamma),
+            panel_bg: rgb_gamma(0xd6u8, 0xd6u8, 0xd6u8, ui_gamma),
+            card_bg: rgb_gamma(0xe2u8, 0xe2u8, 0xe2u8, ui_gamma),
+            card_active_bg: ui.Color.from_rgb(0xa8ccf0u32, 1.0),
+            well_bg: ui.Color.from_rgb(0xb8b8b8u32, 1.0),
+            border: ui.Color.from_rgb(0x888888u32, 1.0),
+            hairline: ui.Color.from_rgb(0xa6a6a6u32, 1.0),
+            text: ui.Color.from_rgb(0x1a1a1au32, 1.0),
+            muted: ui.Color.from_rgb(0x525252u32, 1.0),
+            accent: ui.Color.from_rgb(0x2074c4u32, 1.0),
+            accent_text: ui.Color.from_rgb(0xffffffu32, 1.0),
+            splitter: ui.Color.from_rgb(0x888888u32, 1.0),
+            tooltip_bg: ui.Color.from_rgb(0xf4f4f4u32, 0.98),
+            tooltip_text: ui.Color.from_rgb(0x1a1a1au32, 1.0),
+        },
     }
 }
 
@@ -191,6 +211,16 @@ pub fn theme_wcag_min_contrast(theme: StudioTheme) -> f64 {
             let r3: f64 = color.contrast_ratio(txt, color_rgb(255u8, 255u8, 255u8))
             let r4: f64 = color.contrast_ratio(txt, color_rgb(0xfcu8, 0xecu8, 0xefu8))
             let r5: f64 = color.contrast_ratio(wht, color_rgb(0xc8u8, 0x1eu8, 0x35u8))
+            min_f64(r1, min_f64(r2, min_f64(r3, min_f64(r4, r5))))
+        },
+        .ClassicCs6 => {
+            let txt = color_rgb(0x1au8, 0x1au8, 0x1au8)
+            let wht = color_rgb(255u8, 255u8, 255u8)
+            let r1: f64 = color.contrast_ratio(txt, color_rgb(0xd4u8, 0xd4u8, 0xd4u8))
+            let r2: f64 = color.contrast_ratio(txt, color_rgb(0xd6u8, 0xd6u8, 0xd6u8))
+            let r3: f64 = color.contrast_ratio(txt, color_rgb(0xe2u8, 0xe2u8, 0xe2u8))
+            let r4: f64 = color.contrast_ratio(txt, color_rgb(0xa8u8, 0xccu8, 0xf0u8))
+            let r5: f64 = color.contrast_ratio(wht, color_rgb(0x20u8, 0x74u8, 0xc4u8))
             min_f64(r1, min_f64(r2, min_f64(r3, min_f64(r4, r5))))
         },
     }

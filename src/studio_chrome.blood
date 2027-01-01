@@ -165,6 +165,26 @@ pub fn draw_chrome_icon(kind: u8, mut c: ui.canvas.Ctx, sz: f32, ink: ui.Color) 
             c.arc(ui.canvas.Pt.new(7.0f32 * s, 7.0f32 * s), 4.0f32 * s, 0.0f32, 6.2831853f32, st)
             c.line(ui.canvas.Pt.new(10.0f32 * s, 10.0f32 * s), ui.canvas.Pt.new(13.5f32 * s, 13.5f32 * s), st)
         },
+        11u8 => {
+            // Layer group (stacked folder outline)
+            c.line(ui.canvas.Pt.new(2.5f32 * s, 5.0f32 * s), ui.canvas.Pt.new(7.0f32 * s, 5.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(7.0f32 * s, 5.0f32 * s), ui.canvas.Pt.new(8.5f32 * s, 7.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(8.5f32 * s, 7.0f32 * s), ui.canvas.Pt.new(13.5f32 * s, 7.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(13.5f32 * s, 7.0f32 * s), ui.canvas.Pt.new(12.5f32 * s, 13.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(12.5f32 * s, 13.0f32 * s), ui.canvas.Pt.new(3.5f32 * s, 13.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(3.5f32 * s, 13.0f32 * s), ui.canvas.Pt.new(2.5f32 * s, 5.0f32 * s), st)
+        },
+        12u8 => {
+            // Ungroup (separate stacked rectangles)
+            c.line(ui.canvas.Pt.new(2.5f32 * s, 4.0f32 * s), ui.canvas.Pt.new(9.0f32 * s, 4.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(9.0f32 * s, 4.0f32 * s), ui.canvas.Pt.new(9.0f32 * s, 10.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(9.0f32 * s, 10.5f32 * s), ui.canvas.Pt.new(2.5f32 * s, 10.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(2.5f32 * s, 10.5f32 * s), ui.canvas.Pt.new(2.5f32 * s, 4.0f32 * s), thin)
+            c.line(ui.canvas.Pt.new(7.0f32 * s, 6.0f32 * s), ui.canvas.Pt.new(13.5f32 * s, 6.0f32 * s), st)
+            c.line(ui.canvas.Pt.new(13.5f32 * s, 6.0f32 * s), ui.canvas.Pt.new(13.5f32 * s, 12.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(13.5f32 * s, 12.5f32 * s), ui.canvas.Pt.new(7.0f32 * s, 12.5f32 * s), st)
+            c.line(ui.canvas.Pt.new(7.0f32 * s, 12.5f32 * s), ui.canvas.Pt.new(7.0f32 * s, 6.0f32 * s), st)
+        },
         _ => {
             // Theme half-moon / contrast circle
             c.arc(ui.canvas.Pt.new(8.0f32 * s, 8.0f32 * s), 5.2f32 * s, 0.0f32, 6.2831853f32, st)

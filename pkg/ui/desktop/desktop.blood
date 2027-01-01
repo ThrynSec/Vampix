@@ -105,7 +105,8 @@ pub service Host {
     fn clipboard_read_files() -> Vec<str> fails { Error }
     /// Writes a non-empty list of file paths to the system clipboard, replacing prior contents.
     fn clipboard_write_files(paths: [str]) fails { Error }
-    /// Reads PNG bytes from the system clipboard (converting TIFF on macOS), or `.None` when absent.
+    /// Reads PNG bytes, or Windows DIB image data wrapped as BMP, from the system clipboard.
+    /// macOS converts TIFF to PNG. Returns `.None` when no supported image is present.
     fn clipboard_read_png() -> Option<Vec<u8>> fails { Error }
     /// Writes non-empty PNG bytes (up to `MAX_CLIPBOARD_PNG_BYTES`) to the system clipboard.
     fn clipboard_write_png(png: [u8]) fails { Error }
@@ -161,7 +162,8 @@ pub fn clipboard_write_files(paths: [str]) needs { Host } fails { Error } {
     Host.clipboard_write_files(paths)?
 }
 
-/// Reads PNG image bytes from the system clipboard through the active `Host`.
+/// Reads supported image bytes from the system clipboard through the active `Host`.
+/// The returned bytes may be PNG or BMP depending on the host clipboard format.
 pub fn clipboard_read_png() -> Option<Vec<u8>> needs { Host } fails { Error } {
     Host.clipboard_read_png()?
 }

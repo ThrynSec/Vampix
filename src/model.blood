@@ -200,6 +200,9 @@ pub struct Layer {
     pixels: Vec<u8>,
     text_frame: Option<TextFrame> = .None,
     kind: LayerKind = .Pixel,
+    group_id: u64 = 0u64,
+    parent_group: u64 = 0u64,
+    collapsed: bool = false,
     blend_mode: BlendMode = .Normal,
     mask: Option<Vec<u8>> = .None,
     mask_enabled: bool = true,
@@ -482,11 +485,17 @@ pub enum Msg {
     DuplicateLayer,
     MoveLayerUp,
     MoveLayerDown,
+    CreateGroup,
+    UngroupActive,
+    MoveLayerIntoGroup(u64, u64),
+    ToggleGroupCollapsed(u64),
     ReorderLayer(u64, u64),
     SelectLayer(u64),
     RenameLayer(str),
     SetLayerVisible(u64, bool),
     SetLayerOpacity(u64, u8),
+    SetLayerBlendMode(u64, BlendMode),
+    UngroupGroup(u64),
     SetBrushSize(u32),
     SetBrushColor(u8, u8, u8, u8),
     SetBrushOpacity(u8),
@@ -610,6 +619,7 @@ pub enum Msg {
     SetActiveBlendMode(BlendMode),
     StepActiveBlendMode(i32),
     AddRasterMask,
+    RemoveRasterMask,
     ToggleEditMask,
     ToggleClipToBelow,
     OpenLayerFxDialog,
@@ -903,10 +913,30 @@ pub fn Document.add_layer(move doc: Document) -> Document {
     let next = doc
     let count: u64 = next.layers.len()
     let layer = Layer.transparent("Layer ${count + 1u64}", next.width, next.height, 0i32, 0i32)
-    next.layers.push(layer)
-    next.active_layer = next.layers.len() - 1u64
-    next.dirty = true
-    next
+    Document.push_layer_in_active_group(move next, move layer)
+}
+
+pub fn Document.push_layer_in_active_group(move doc: Document, move layer: Layer) -> Document {
+    let parent: u64 = if doc.active_layer < doc.layers.len() { doc.layers[doc.active_layer].parent_group } else { 0u64 }
+    layer.parent_group = parent
+    if parent == 0u64 {
+        doc.layers.push(layer)
+        doc.active_layer = doc.layers.len() - 1u64
+    } else if Document.group_index(doc, parent) is .Some(group_index) {
+        let out: Vec<Layer> = Vec.with_capacity<Layer>(doc.layers.len() + 1u64)
+        for i in 0u64..doc.layers.len() {
+            if i == group_index { out.push(layer.clone()) }
+            out.push(doc.layers[i].clone())
+        }
+        doc.layers = out
+        doc.active_layer = group_index
+    } else {
+        layer.parent_group = 0u64
+        doc.layers.push(layer)
+        doc.active_layer = doc.layers.len() - 1u64
+    }
+    doc.dirty = true
+    doc
 }
 
 pub fn Document.duplicate_layer(move doc: Document, index: u64) -> Document fails { EditError } {
@@ -946,8 +976,11 @@ pub fn Document.delete_layer(move doc: Document, index: u64) -> Document fails {
 pub fn Document.reorder_layer(move doc: Document, from: u64, to: u64) -> Document fails { EditError } {
     if !valid_layer(doc, from) || to >= doc.layers.len() { fail EditError.InvalidLayer }
     if from == to { return doc }
+    if doc.layers[from].kind == .Group || doc.layers[to].kind == .Group { fail EditError.InvalidLayer }
+    let target_parent: u64 = doc.layers[to].parent_group
     let next = doc
     let moved = next.layers[from].clone()
+    moved.parent_group = target_parent
     let rest: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() - 1u64)
     for i: u64 in 0..next.layers.len() {
         if i != from { rest.push(next.layers[i].clone()) }
@@ -959,6 +992,194 @@ pub fn Document.reorder_layer(move doc: Document, from: u64, to: u64) -> Documen
     }
     next.layers = out
     next.active_layer = to
+    next.dirty = true
+    next
+}
+
+pub fn Document.group_index(doc: Document, group_id: u64) -> Option<u64> {
+    for i in 0u64..doc.layers.len() {
+        if doc.layers[i].kind == .Group && doc.layers[i].group_id == group_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn layer_descends_from(doc: Document, index: u64, group_id: u64) -> bool {
+    if index >= doc.layers.len() || group_id == 0u64 { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        if parent == group_id { return true }
+        let .Some(pi) = Document.group_index(doc, parent) else { return false }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    false
+}
+
+pub fn Document.layer_depth(doc: Document, index: u64) -> u32 {
+    if index >= doc.layers.len() { return 0u32 }
+    let parent: u64 = doc.layers[index].parent_group
+    let depth: u32 = 0u32
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return depth }
+        depth += 1u32
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    depth
+}
+
+pub fn Document.hidden_by_collapsed_group(doc: Document, index: u64) -> bool {
+    if index >= doc.layers.len() { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return true }
+        if doc.layers[pi].collapsed { return true }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    false
+}
+
+pub fn Document.visible_layer_rank(doc: Document, index: u64) -> u64 {
+    let rank: u64 = 0u64
+    let i: u64 = doc.layers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !Document.hidden_by_collapsed_group(doc, i) {
+            if i == index { return rank }
+            rank += 1u64
+        }
+    }
+    rank
+}
+
+pub fn Document.layer_at_visible_rank(doc: Document, rank: u64) -> Option<u64> {
+    let visible_rank: u64 = 0u64
+    let i: u64 = doc.layers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !Document.hidden_by_collapsed_group(doc, i) {
+            if visible_rank == rank { return .Some(i) }
+            visible_rank += 1u64
+        }
+    }
+    .None
+}
+
+pub fn Document.visible_layer_count(doc: Document) -> u64 {
+    let count: u64 = 0u64
+    for i in 0u64..doc.layers.len() {
+        if !Document.hidden_by_collapsed_group(doc, i) { count += 1u64 }
+    }
+    count
+}
+
+pub fn Document.layer_effectively_visible(doc: Document, index: u64) -> bool {
+    if index >= doc.layers.len() || !doc.layers[index].visible { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return false }
+        if !doc.layers[pi].visible { return false }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    true
+}
+
+pub fn Document.create_group(move doc: Document, index: u64) -> Document fails { EditError } {
+    if index >= doc.layers.len() || doc.layers[index].kind == .Group { fail EditError.InvalidLayer }
+    let next = doc
+    let gid: u64 = 1u64
+    for i in 0u64..next.layers.len() {
+        if next.layers[i].group_id >= gid { gid = next.layers[i].group_id + 1u64 }
+    }
+    let old_parent: u64 = next.layers[index].parent_group
+    let group = Layer {
+        name: "Group ${gid}", visible: true, opacity: 255u8,
+        width: next.width, height: next.height, offset_x: 0i32, offset_y: 0i32,
+        pixels: [], kind: .Group, group_id: gid, parent_group: old_parent,
+    }
+    next.layers[index].parent_group = gid
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() + 1u64)
+    for i in 0u64..next.layers.len() {
+        out.push(next.layers[i].clone())
+        if i == index { out.push(group.clone()) }
+    }
+    next.layers = out
+    next.active_layer = index
+    next.dirty = true
+    next
+}
+
+pub fn Document.ungroup(move doc: Document, group_index: u64) -> Document fails { EditError } {
+    if group_index >= doc.layers.len() || doc.layers[group_index].kind != .Group { fail EditError.InvalidLayer }
+    let next = doc
+    let gid: u64 = next.layers[group_index].group_id
+    let parent: u64 = next.layers[group_index].parent_group
+    for i in 0u64..next.layers.len() {
+        if next.layers[i].parent_group == gid { next.layers[i].parent_group = parent }
+    }
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() - 1u64)
+    for i in 0u64..next.layers.len() { if i != group_index { out.push(next.layers[i].clone()) } }
+    next.layers = out
+    if next.active_layer > group_index { next.active_layer -= 1u64 }
+    else if next.active_layer == group_index { next.active_layer = if group_index > 0u64 { group_index - 1u64 } else { 0u64 } }
+    next.dirty = true
+    next
+}
+
+pub fn Document.move_layer_into_group(move doc: Document, source: u64, group_index: u64) -> Document fails { EditError } {
+    if source >= doc.layers.len() || group_index >= doc.layers.len()
+        || doc.layers[group_index].kind != .Group || doc.layers[source].kind == .Group
+    { fail EditError.InvalidLayer }
+    let gid: u64 = doc.layers[group_index].group_id
+    if source == group_index || doc.layers[source].parent_group == gid { return doc }
+    if layer_descends_from(doc, group_index, doc.layers[source].group_id) { fail EditError.InvalidLayer }
+    let next = doc
+    let moved = next.layers[source].clone()
+    let old_active: u64 = next.active_layer
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len())
+    for i in 0u64..next.layers.len() { if i != source { out.push(next.layers[i].clone()) } }
+    let target_index: u64 = 0u64
+    for i in 0u64..out.len() {
+        if out[i].kind == .Group && out[i].group_id == gid { target_index = i; break }
+    }
+    if target_index >= out.len() { fail EditError.InvalidLayer }
+    let insert_at: u64 = target_index
+    let final_layers: Vec<Layer> = Vec.with_capacity<Layer>(out.len())
+    for i in 0u64..out.len() {
+        if i == insert_at {
+            let child = moved.clone()
+            child.parent_group = gid
+            final_layers.push(child)
+        }
+        let item = out[i].clone()
+        if item.kind == .Group && item.group_id == gid { item.collapsed = false }
+        final_layers.push(item)
+    }
+    if insert_at >= out.len() {
+        let child = moved.clone()
+        child.parent_group = gid
+        final_layers.push(child)
+    }
+    next.layers = final_layers
+    if old_active == source { next.active_layer = insert_at }
+    else {
+        let adjusted: u64 = if old_active > source { old_active - 1u64 } else { old_active }
+        next.active_layer = if adjusted >= insert_at { adjusted + 1u64 } else { adjusted }
+    }
+    next.dirty = true
+    next
+}
+
+pub fn Document.toggle_group_collapsed(move doc: Document, index: u64) -> Document fails { EditError } {
+    if index >= doc.layers.len() || doc.layers[index].kind != .Group { fail EditError.InvalidLayer }
+    let next = doc
+    next.layers[index].collapsed = !next.layers[index].collapsed
     next.dirty = true
     next
 }
@@ -1363,9 +1584,19 @@ pub fn Document.composite_rect_into(
     // Composite every visible layer directly from its pixel buffer (no cloning on Normal fast path).
     let nlayers: u64 = doc.layers.len()
     for i: u64 in 0u64..nlayers {
-        if !doc.layers[i].visible || doc.layers[i].opacity == 0u8 { continue }
-        let lop: u64 = doc.layers[i].opacity.to_u64()
+        if !Document.layer_effectively_visible(doc, i) || doc.layers[i].opacity == 0u8 { continue }
         let lkind: LayerKind = doc.layers[i].kind
+        if lkind == .Group { continue }
+        let lop: u64 = doc.layers[i].opacity.to_u64()
+        let parent: u64 = doc.layers[i].parent_group
+        let hops: u64 = 0u64
+        while parent != 0u64 && hops < nlayers {
+            let .Some(gi) = Document.group_index(doc, parent) else { break }
+            lop = lop * doc.layers[gi].opacity.to_u64() / 255u64
+            parent = doc.layers[gi].parent_group
+            hops += 1u64
+        }
+        if lop == 0u64 { continue }
         if lkind == .Adjustment {
             if doc.layers[i].adjustment is .Some(adj) {
                 apply_adjustment_rgba(adj, mut comp_dst, doc.width, doc.height, doc.layers[i].opacity)
@@ -1389,7 +1620,18 @@ pub fn Document.composite_rect_into(
             []
         }
         let src = if has_fx { fx_pixels.view_of() } else { doc.layers[i].pixels.view_of() }
-        let bmode: BlendMode = doc.layers[i].blend_mode
+        let bmode: BlendMode = if doc.layers[i].blend_mode != .Normal { doc.layers[i].blend_mode } else {
+            let inherited: BlendMode = .Normal
+            let parent_mode: u64 = doc.layers[i].parent_group
+            let mode_hops: u64 = 0u64
+            while parent_mode != 0u64 && mode_hops < nlayers {
+                let .Some(gi) = Document.group_index(doc, parent_mode) else { break }
+                if doc.layers[gi].blend_mode != .Normal { inherited = doc.layers[gi].blend_mode; break }
+                parent_mode = doc.layers[gi].parent_group
+                mode_hops += 1u64
+            }
+            inherited
+        }
         let has_mask: bool = doc.layers[i].mask_enabled && (doc.layers[i].mask is .Some(_))
         let clip_below: bool = doc.layers[i].clip_to_below
 
@@ -1580,6 +1822,13 @@ pub fn Document.crop(move doc: Document, rect: CropRect) -> Document fails { Edi
     }
     let next = doc
     for i: u64 in 0..next.layers.len() {
+        if next.layers[i].kind == .Group {
+            next.layers[i].width = rect.width
+            next.layers[i].height = rect.height
+            next.layers[i].offset_x = 0i32
+            next.layers[i].offset_y = 0i32
+            continue
+        }
         let layer = next.layers[i].clone()
         let out = Vec.with_capacity_u8(rect.width.to_u64() * rect.height.to_u64() * 4u64)
         let y: u64 = 0u64
@@ -1647,8 +1896,16 @@ pub fn Document.resize_canvas_anchored(move doc: Document, width: u32, height: u
     let dy: i32 = ((height.to_i64() - next.height.to_i64()) * ay / 2i64).to_i32()
     if dx != 0i32 || dy != 0i32 {
         for i: u64 in 0u64..next.layers.len() {
-            next.layers[i].offset_x += dx
-            next.layers[i].offset_y += dy
+            if next.layers[i].kind != .Group {
+                next.layers[i].offset_x += dx
+                next.layers[i].offset_y += dy
+            }
+        }
+    }
+    for i: u64 in 0u64..next.layers.len() {
+        if next.layers[i].kind == .Group {
+            next.layers[i].width = width
+            next.layers[i].height = height
         }
     }
     next.width = width
@@ -1723,6 +1980,9 @@ pub fn Layer.resized_with(layer: Layer, width: u32, height: u32, filter: Resampl
         live_filter: layer.live_filter,
         fx: layer.fx,
         text_frame: layer.text_frame.clone(),
+        group_id: layer.group_id,
+        parent_group: layer.parent_group,
+        collapsed: layer.collapsed,
     }
 }
 
@@ -1829,6 +2089,10 @@ priv fn layer_transformed_rect_fast(orig: Layer, out_w: u32, out_h: u32, out_x: 
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         blend_mode: orig.blend_mode,
         width: w,
         height: h,
@@ -1902,6 +2166,10 @@ priv fn layer_rotated_fast(orig: Layer, angle_rad: f32) -> Layer {
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         blend_mode: orig.blend_mode,
         width: rw,
         height: rh,
@@ -1947,6 +2215,10 @@ priv fn layer_transformed_rect(orig: Layer, out_w: u32, out_h: u32, out_x: i32, 
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         width: w,
         height: h,
         offset_x: out_x,
@@ -2001,6 +2273,10 @@ pub fn Layer.rotated(orig: Layer, angle_rad: f32) -> Layer {
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         width: rw,
         height: rh,
         offset_x: new_ox,
@@ -2017,6 +2293,13 @@ pub fn Document.resize_document_with(move doc: Document, width: u32, height: u32
     let old_h: u64 = next.height.to_u64()
     for i: u64 in 0..next.layers.len() {
         let layer = next.layers[i].clone()
+        if layer.kind == .Group {
+            next.layers[i].width = width
+            next.layers[i].height = height
+            next.layers[i].offset_x = 0i32
+            next.layers[i].offset_y = 0i32
+            continue
+        }
         let lw: u32 = if layer.width.to_u64() * width.to_u64() / old_w < 1u64 { 1u32 } else { (layer.width.to_u64() * width.to_u64() / old_w).to_u32() }
         let lh: u32 = if layer.height.to_u64() * height.to_u64() / old_h < 1u64 { 1u32 } else { (layer.height.to_u64() * height.to_u64() / old_h).to_u32() }
         let scaled = try { Layer.resized_with(layer, lw, lh, filter)? } catch { EditError.InvalidSize | EditError.Unsupported => fail EditError.OutOfBounds, _ => ? }
@@ -3146,6 +3429,10 @@ pub fn Layer.skewed(layer: Layer, skew_x_deg: f32, skew_y_deg: f32) -> Layer {
         name: layer.name.clone(),
         visible: layer.visible,
         opacity: layer.opacity,
+        kind: layer.kind,
+        group_id: layer.group_id,
+        parent_group: layer.parent_group,
+        collapsed: layer.collapsed,
         width: nw,
         height: nh,
         offset_x: nx,
@@ -4365,9 +4652,10 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.theme = match m.theme {
                 .VampixRed => .VampixLight,
                 .StudioBlue => .VampixLight,
-                .VampixLight => .VampixRed,
+                .VampixLight => .ClassicCs6,
+                .ClassicCs6 => .VampixRed,
             }
-            m.light_ui = m.theme == .VampixLight
+            m.light_ui = m.theme == .VampixLight || m.theme == .ClassicCs6
             m.backdrop_gray = if m.light_ui { 216u8 } else { 38u8 }
             m.status = "Theme: ${studio_theme_name(m.theme)}"
         },
@@ -4443,6 +4731,57 @@ pub fn update(mut m: Model, move msg: Msg) {
             mark_dirty_full(mut m)
             m.revision += 1u64
             m.status = "Layer added"
+        },
+        .CreateGroup => {
+            let cur = Model.document(m)
+            let changed = try { Document.create_group(move cur, m.document.active_layer)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Select a layer to group"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Create layer group", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Created layer group"
+        },
+        .UngroupActive => {
+            let active: u64 = m.document.active_layer
+            if active >= m.document.layers.len() { return }
+            let gid: u64 = m.document.layers[active].parent_group
+            let .Some(group_index) = Document.group_index(m.document, gid) else { m.status = "Active layer is not in a group"; return }
+            let cur = Model.document(m)
+            let changed = try { Document.ungroup(move cur, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Could not ungroup layers"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Ungroup layers", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Ungrouped layers"
+        },
+        .MoveLayerIntoGroup(source, group_index) => {
+            if source >= m.document.layers.len() || group_index >= m.document.layers.len() { return }
+            let target_gid: u64 = m.document.layers[group_index].group_id
+            if m.document.layers[source].parent_group == target_gid { return }
+            let cur = Model.document(m)
+            let changed = try { Document.move_layer_into_group(move cur, source, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Could not move layer into group"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Move layer into group", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Layer added to group"
+        },
+        .ToggleGroupCollapsed(index) => {
+            if index >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let changed = try { Document.toggle_group_collapsed(move cur, index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Collapse layer group", changed)
+            m.revision += 1u64
+            m.status = if m.document.layers[index].collapsed { "Group collapsed" } else { "Group expanded" }
         },
         .DeleteLayer => {
             let cur = Model.document(m)
@@ -4523,6 +4862,29 @@ pub fn update(mut m: Model, move msg: Msg) {
             History.commit(mut m.history, "Layer opacity", changed)
             mark_dirty_full(mut m)
             m.revision += 1u64
+        },
+        .SetLayerBlendMode(i, bm) => {
+            if i >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[i].blend_mode = bm
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Blend mode", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Blend: ${blend_mode_name(bm)}"
+        },
+        .UngroupGroup(gid) => {
+            let .Some(group_index) = Document.group_index(m.document, gid) else { return }
+            let cur = Model.document(m)
+            let changed = try { Document.ungroup(move cur, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { return }
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Ungroup", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Group removed"
         },
         .SetBrushSize(size) => { m.brush_size = if size < 1u32 { 1u32 } else if size > 512u32 { 512u32 } else { size } },
         .SetBrushColor(r, g, b, a) => {
@@ -4898,13 +5260,12 @@ pub fn update(mut m: Model, move msg: Msg) {
                                         copy_px[doff + 2u64] = l.pixels[soff + 2u64]; copy_px[doff + 3u64] = l.pixels[soff + 3u64]
                                     }
                                 }
-                                cur.layers.push(Layer {
+                                let cutout = Layer {
                                     name: "Copy Pen Cutout",
                                     visible: true, opacity: 255u8, width: cw, height: ch,
                                     offset_x: bx0.to_i64().to_i32(), offset_y: by0.to_i64().to_i32(), pixels: copy_px,
-                                })
-                                cur.active_layer = cur.layers.len() - 1u64
-                                cur.dirty = true
+                                }
+                                cur = Document.push_layer_in_active_group(move cur, move cutout)
                                 m.document = cur.clone()
                                 History.commit(mut m.history, "Copy Pen", cur)
                                 m.status = "Copy Pen cutout created"
@@ -4955,9 +5316,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                     let tf = make_text_frame_from_model(m, "", bw, bh, .None)
                     let tlayer: Layer = render_text_frame_layer_with_font(tf, tr.x.to_i64().to_i32(), tr.y.to_i64().to_i32(), m.active_ttf)
                     let cur = Model.document(m)
-                    cur.layers.push(tlayer)
-                    cur.active_layer = cur.layers.len() - 1u64
-                    cur.dirty = true
+                    cur = Document.push_layer_in_active_group(move cur, move tlayer)
                     m.document = cur.clone()
                     History.commit(mut m.history, "Add text layer", cur)
                     mark_dirty_full(mut m)
@@ -4983,9 +5342,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                             rasterize_smart_shape_layer(m.smart_shape, sr, m.shape_filled, m.shape_stroke_w, m.shape_points, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
                         }
                         let cur = Model.document(m)
-                        cur.layers.push(slayer)
-                        cur.active_layer = cur.layers.len() - 1u64
-                        cur.dirty = true
+                        cur = Document.push_layer_in_active_group(move cur, move slayer)
                         m.document = cur.clone()
                         History.commit(mut m.history, "Add shape", cur)
                         mark_dirty_full(mut m)
@@ -5325,9 +5682,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 pixels: decoded.pixels,
             }
             let cur = Model.document(m)
-            cur.layers.push(pasted)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move pasted)
             m.document = cur.clone()
             History.commit(mut m.history, "Paste layer", cur)
             mark_dirty_full(mut m)
@@ -5351,9 +5706,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 pixels: decoded.pixels,
             }
             let cur = Model.document(m)
-            cur.layers.push(pasted)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move pasted)
             m.document = cur.clone()
             History.commit(mut m.history, "Paste selection", cur)
             mark_dirty_full(mut m)
@@ -5653,7 +6006,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                         }
                     }
                     let cur = Model.document(m)
-                    cur.layers.push(Layer {
+                    let refined_layer = Layer {
                         name: "Refined Selection",
                         visible: true,
                         opacity: 255u8,
@@ -5662,9 +6015,8 @@ pub fn update(mut m: Model, move msg: Msg) {
                         offset_x: 0i32,
                         offset_y: 0i32,
                         pixels,
-                    })
-                    cur.active_layer = cur.layers.len() - 1u64
-                    cur.dirty = true
+                    }
+                    cur = Document.push_layer_in_active_group(move cur, move refined_layer)
                     m.document = cur.clone()
                     History.commit(mut m.history, "New layer from selection", cur)
                     mark_dirty_full(mut m)
@@ -5755,7 +6107,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         },
         .SetTheme(t) => {
             m.theme = t
-            m.light_ui = t == .VampixLight
+            m.light_ui = t == .VampixLight || t == .ClassicCs6
             m.backdrop_gray = if m.light_ui { 216u8 } else { 38u8 }
             m.status = "Theme: ${studio_theme_name(t)}"
         },
@@ -5851,9 +6203,7 @@ pub fn update(mut m: Model, move msg: Msg) {
             let tf = make_text_frame_from_model(m, txt, 260u32, 120u32, .None)
             let tlayer: Layer = render_text_frame_layer_with_font(tf, m.text_cursor_x, m.text_cursor_y, m.active_ttf)
             let cur = Model.document(m)
-            cur.layers.push(tlayer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move tlayer)
             m.document = cur.clone()
             History.commit(mut m.history, "Add text frame", cur)
             mark_dirty_full(mut m)
@@ -5911,6 +6261,25 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.revision += 1u64
             m.status = "Raster mask added (painting mask)"
         },
+        .RemoveRasterMask => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            if m.document.layers[idx].mask is .None {
+                m.editing_mask = false
+                m.status = "Active layer has no raster mask"
+                return
+            }
+            let cur = Model.document(m)
+            cur.layers[idx].mask = .None
+            cur.layers[idx].mask_enabled = false
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Remove raster mask", cur)
+            m.editing_mask = false
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Raster mask removed"
+        },
         .ToggleEditMask => {
             if Model.active_has_mask(m) {
                 m.editing_mask = !m.editing_mask
@@ -5960,9 +6329,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 kind: .Adjustment,
                 adjustment: .Some(default_adjustment(kind)),
             }
-            cur.layers.push(adj_layer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move adj_layer)
             m.document = cur.clone()
             History.commit(mut m.history, "Add ${adjustment_name(kind)}", cur)
             mark_dirty_full(mut m)
@@ -5997,9 +6364,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 kind: .LiveFilter,
                 live_filter: .Some(default_filter(kind)),
             }
-            cur.layers.push(flt_layer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move flt_layer)
             m.document = cur.clone()
             History.commit(mut m.history, "Add ${filter_name(kind)}", cur)
             mark_dirty_full(mut m)
@@ -6080,10 +6445,8 @@ pub fn update(mut m: Model, move msg: Msg) {
                 pixels: high_pix,
                 blend_mode: .LinearLight,
             }
-            cur.layers.push(low_layer)
-            cur.layers.push(high_layer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move low_layer)
+            cur = Document.push_layer_in_active_group(move cur, move high_layer)
             m.document = cur.clone()
             History.commit(mut m.history, "Frequency Separation", cur)
             mark_dirty_full(mut m)
@@ -6116,9 +6479,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .CommitPenCurve(closed) => {
             if rasterize_pen_curve_layer(m.pen_pts_x.view_of(), m.pen_pts_y.view_of(), m.pen_mode, closed, m.pen_stroke_w, m.brush_r, m.brush_g, m.brush_b, m.brush_a) is .Some(vlayer) {
                 let cur = Model.document(m)
-                cur.layers.push(vlayer)
-                cur.active_layer = cur.layers.len() - 1u64
-                cur.dirty = true
+                cur = Document.push_layer_in_active_group(move cur, move vlayer)
                 m.document = cur.clone()
                 History.commit(mut m.history, "Vector curve", cur)
                 mark_dirty_full(mut m)
@@ -6277,9 +6638,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .RunHdrMerge => {
             let merged: Layer = compute_hdr_merge_layer(m.document)
             let cur = Model.document(m)
-            cur.layers.push(merged)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move merged)
             m.document = cur.clone()
             History.commit(mut m.history, "HDR Merge", cur)
             mark_dirty_full(mut m)
@@ -6289,9 +6648,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .RunFocusMerge => {
             let merged: Layer = compute_focus_merge_layer(m.document)
             let cur = Model.document(m)
-            cur.layers.push(merged)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move merged)
             m.document = cur.clone()
             History.commit(mut m.history, "Focus Merge", cur)
             mark_dirty_full(mut m)
@@ -6309,9 +6666,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .RunLiveStack(op) => {
             let merged: Layer = compute_live_stack_layer(m.document, op)
             let cur = Model.document(m)
-            cur.layers.push(merged)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move merged)
             m.document = cur.clone()
             History.commit(mut m.history, "Live Stack (${stack_operator_name(op)})", cur)
             mark_dirty_full(mut m)
@@ -6321,9 +6676,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .RunAstroStack => {
             let merged: Layer = compute_astro_stack_layer(m.document)
             let cur = Model.document(m)
-            cur.layers.push(merged)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move merged)
             m.document = cur.clone()
             History.commit(mut m.history, "Astro Stack", cur)
             mark_dirty_full(mut m)
@@ -6511,9 +6864,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         .GenerateLSystem(pr) => {
             let llayer: Layer = generate_lsystem_layer(pr, m.document.width, m.document.height, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
             let cur = Model.document(m)
-            cur.layers.push(llayer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move llayer)
             m.document = cur.clone()
             History.commit(mut m.history, "L-System ${lsystem_preset_name(pr)}", cur)
             mark_dirty_full(mut m)
@@ -6542,9 +6893,7 @@ pub fn update(mut m: Model, move msg: Msg) {
             let payload: str = "VAMPIX|RGB:${m.brush_r},${m.brush_g},${m.brush_b}|SZ:${m.brush_size}|POS:${pos_smooth_name(m.stylus_cfg.pos_mode)}"
             let qr_layer: Layer = generate_brush_palette_qr_layer(payload, 6u32)
             let cur = Model.document(m)
-            cur.layers.push(qr_layer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move qr_layer)
             m.document = cur.clone()
             History.commit(mut m.history, "QR Share Card", cur)
             mark_dirty_full(mut m)

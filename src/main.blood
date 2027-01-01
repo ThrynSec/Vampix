@@ -77,6 +77,9 @@ pub enum Action {
     ZoomReset,
     ZoomFit,
     AddLayer,
+    CreateGroup,
+    UngroupActive,
+    ToggleGroupCollapsed(u64),
     DuplicateLayer,
     DeleteLayer,
     MoveLayerUp,
@@ -86,6 +89,7 @@ pub enum Action {
     LayerDragEnd,
     LayerDragCancel,
     SelectLayer(u64),
+    SelectGroup(u64),
     ToggleLayer(u64),
     SetActiveOpacity(u8),
     StartRenameLayer,
@@ -179,6 +183,7 @@ pub enum Action {
     SwapFgBg,
     ResetFgBg,
     HoverTool(Option<Tool>),
+    HoverPersona(Option<Persona>),
     LeftSplitStart(f32),
     LeftSplitMove(f32),
     RightSplitStart(f32),
@@ -205,6 +210,7 @@ pub enum Action {
     FinishTextEdit,
     StepBlendMode(i32),
     AddRasterMask,
+    RemoveRasterMask,
     ToggleEditMask,
     ToggleClipToBelow,
     OpenLayerFxDialog,
@@ -212,6 +218,7 @@ pub enum Action {
     AdjustFxBlur(i32),
     AddAdjustment(AdjustmentKind),
     AdjustActiveAdjP1(f32),
+    AdjustActiveAdjParam(u32, f32),
     AddLiveFilter(FilterKind),
     ApplyDestructiveFilter(FilterKind),
     AdjustActiveFilterRadius(f32),
@@ -337,6 +344,7 @@ struct Shell {
     last_event_ns: u64,
     last_layer_click_idx: Option<u64>,
     last_layer_click_ns: u64,
+    selected_group_id: u64,
     layer_drag_src: Option<u64>,
     layer_drag_dst: Option<u64>,
     layer_drag_start_y: f32,
@@ -360,6 +368,7 @@ struct Shell {
     split_drag_start_x: f32,
     split_drag_start_w: f32,
     hovered_tool: Option<Tool>,
+    hovered_persona: Option<Persona>,
     studio_preset: StudioPreset,
     top_studio_tab: u8,
     top_studio_open: bool,
@@ -539,6 +548,9 @@ fn apply(mut m: Model, action: Action) {
         .ZoomReset => update(mut m, .ZoomReset),
         .ZoomFit => update(mut m, .ZoomSet(fit_zoom(m.document.width, m.document.height))),
         .AddLayer => update(mut m, .AddLayer),
+        .CreateGroup => update(mut m, .CreateGroup),
+        .UngroupActive => update(mut m, .UngroupActive),
+        .ToggleGroupCollapsed(i) => update(mut m, .ToggleGroupCollapsed(i)),
         .DuplicateLayer => update(mut m, .DuplicateLayer),
         .DeleteLayer => update(mut m, .DeleteLayer),
         .MoveLayerUp => update(mut m, .MoveLayerUp),
@@ -548,6 +560,7 @@ fn apply(mut m: Model, action: Action) {
         .LayerDragEnd => {},
         .LayerDragCancel => {},
         .SelectLayer(i) => update(mut m, .SelectLayer(i)),
+        .SelectGroup(_) => {},
         .ToggleLayer(i) => update(mut m, .ToggleLayer(i)),
         .SetActiveOpacity(v) => {
             let idx: u64 = m.document.active_layer
@@ -677,6 +690,7 @@ fn apply(mut m: Model, action: Action) {
         .SwapFgBg => update(mut m, .SwapFgBgColors),
         .ResetFgBg => update(mut m, .ResetFgBgColors),
         .HoverTool(_) => {},
+        .HoverPersona(_) => {},
         .LeftSplitStart(_) => {},
         .LeftSplitMove(_) => {},
         .RightSplitStart(_) => {},
@@ -703,6 +717,7 @@ fn apply(mut m: Model, action: Action) {
         .FinishTextEdit => update(mut m, .FinishTextEdit),
         .StepBlendMode(d) => update(mut m, .StepActiveBlendMode(d)),
         .AddRasterMask => update(mut m, .AddRasterMask),
+        .RemoveRasterMask => update(mut m, .RemoveRasterMask),
         .ToggleEditMask => update(mut m, .ToggleEditMask),
         .ToggleClipToBelow => update(mut m, .ToggleClipToBelow),
         .OpenLayerFxDialog => update(mut m, .OpenLayerFxDialog),
@@ -733,6 +748,16 @@ fn apply(mut m: Model, action: Action) {
         .AdjustActiveAdjP1(v) => {
             if Model.active_adjustment(m) is .Some(a) {
                 update(mut m, .UpdateActiveAdjustment(v, a.p2, a.p3))
+            }
+        },
+        .AdjustActiveAdjParam(param, v) => {
+            if Model.active_adjustment(m) is .Some(a) {
+                let slot: u32 = adjustment_param_slot(a.kind, param)
+                update(mut m, .UpdateActiveAdjustment(
+                    if slot == 0u32 { v } else { a.p1 },
+                    if slot == 1u32 { v } else { a.p2 },
+                    if slot == 2u32 { v } else { a.p3 },
+                ))
             }
         },
         .AddLiveFilter(k) => update(mut m, .AddLiveFilterLayer(k)),
@@ -942,7 +967,7 @@ fn paste_clipboard_png(mut app: Shell) needs { std.sys.Fs, ui.desktop.Host } {
     match data {
         .Some(bytes) => {
             let match_internal: bool = match app.internal_clip_png {
-                .Some(ib) => ib.len() == bytes.len(),
+                .Some(ib) => ib == bytes,
                 .None => false,
             }
             if match_internal {
@@ -1343,6 +1368,7 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         last_event_ns: 0u64,
         last_layer_click_idx: .None,
         last_layer_click_ns: 0u64,
+        selected_group_id: 0u64,
         layer_drag_src: .None,
         layer_drag_dst: .None,
         layer_drag_start_y: 0.0f32,
@@ -1366,6 +1392,7 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         split_drag_start_x: 0.0f32,
         split_drag_start_w: 0.0f32,
         hovered_tool: .None,
+        hovered_persona: .None,
         studio_preset: .Default,
         top_studio_tab: 0u8,
         top_studio_open: true,
@@ -1551,6 +1578,16 @@ fn persona_name(p: Persona) -> str {
     match p {
         .Photo => "Photo", .Liquify => "Liquify", .Develop => "Develop",
         .ToneMapping => "Tone Mapping", .Export => "Export",
+    }
+}
+
+fn persona_tooltip(p: Persona) -> str {
+    match p {
+        .Photo => "Photo Persona",
+        .Liquify => "Liquify Persona",
+        .Develop => "Development Persona",
+        .ToneMapping => "Tone Mapping Persona",
+        .Export => "Export Persona",
     }
 }
 
@@ -2190,6 +2227,10 @@ fn draw_canvas(app: Shell, mut v: ui.View<Action>, pal: StudioPalette) {
 /// Draws a flat-color 6x6 mini-preview of a layer's actual pixel content (72 tris <= 128).
 priv fn draw_layer_thumb(layer: Layer, mut c: ui.canvas.Ctx, pal: StudioPalette) {
     let sz: f32 = 22.0f32
+    if layer.kind == .Group {
+        draw_chrome_icon(11u8, mut c, sz, pal.text)
+        return
+    }
     let cells: u32 = 6u32
     let cw: f32 = sz / cells.to_f32()
     let lw: u32 = layer.width
@@ -2216,7 +2257,9 @@ priv fn draw_layer_thumb(layer: Layer, mut c: ui.canvas.Ctx, pal: StudioPalette)
 fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: StudioPalette) {
     let count: u64 = app.model.document.layers.len()
     let active: u64 = app.model.document.active_layer
-    let active_op: u8 = if active < count { app.model.document.layers[active].opacity } else { 255u8 }
+    let selected_group_index: Option<u64> = if app.selected_group_id != 0u64 { Document.group_index(app.model.document, app.selected_group_id) } else { .None }
+    let control_index: u64 = if selected_group_index is .Some(gi) { gi } else { active }
+    let active_op: u8 = if control_index < count { app.model.document.layers[control_index].opacity } else { 255u8 }
     let active_pct: u64 = (active_op.to_u64() * 100u64 + 127u64) / 255u64
 
     studio_hsep(mut v, pal, "layers-top-sep")
@@ -2232,13 +2275,15 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
     studio_hsep(mut v, pal, "layers-hdr-sep")
 
     // Active layer opacity + Blend Mode control (flush Affinity Photo 2 studio bar).
-    let active_bm: BlendMode = Model.active_blend_mode(app.model)
+    let active_bm: BlendMode = if selected_group_index is .Some(_) && control_index < count {
+        app.model.document.layers[control_index].blend_mode
+    } else { Model.active_blend_mode(app.model) }
     v.row("layer-opacity-bar", ui.Box {
         w: .Fill, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center,
         style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 2.0) }),
     }) { mut v =>
         v.text("layer-opacity-label", "Op", text_style(mut v, 10.5, pal.muted))
-        ui.kit.slider(mut v, "active-layer-opacity", "Layer opacity", active_op.to_u64().to_f32(), ui.kit.SliderSpec {
+        ui.kit.slider(mut v, "active-layer-opacity", if selected_group_index is .Some(_) { "Group opacity" } else { "Layer opacity" }, active_op.to_u64().to_f32(), ui.kit.SliderSpec {
             min: 0.0f32, max: 255.0f32, step: 1.0f32, width: 64.0f32,
         }, theme, |val: f32| -> Action {
             let clamped: i64 = val.to_i64()
@@ -2270,7 +2315,10 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
         let k: u64 = 0u64
         while k < count {
             let i: u64 = count - 1u64 - k
-            let selected: bool = active == i
+            if !Document.hidden_by_collapsed_group(app.model.document, i) {
+            let selected: bool = if app.model.document.layers[i].kind == .Group {
+                app.selected_group_id == app.model.document.layers[i].group_id
+            } else { active == i }
             let visible: bool = app.model.document.layers[i].visible
             let name: str = app.model.document.layers[i].name.clone()
             let opacity: u8 = app.model.document.layers[i].opacity
@@ -2279,7 +2327,8 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
             let is_drop_dst: bool = app.layer_drag_dst == .Some(i) && !is_drag_src
             let is_renaming: bool = app.renaming_layer_idx == .Some(i)
             let row_bg = if is_drag_src || selected { pal.card_active_bg } else { pal.panel_bg }
-            if is_drop_dst {
+            let is_group_drop: bool = is_drop_dst && app.model.document.layers[i].kind == .Group
+            if is_drop_dst && !is_group_drop {
                 v.rect("layer-drop-line-${i}", ui.Box {
                     w: .Fill, h: .Fixed { pt: 2.0 },
                     style: v.style(ui.Style { bg: .Some(pal.accent) }),
@@ -2288,8 +2337,10 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
             v.row("layer-row-${i}", ui.Box {
                 w: .Fill, h: .Fixed { pt: 32.0 }, gap: 6.0, align: .Center,
                 style: v.style(ui.Style {
-                    bg: .Some(row_bg),
-                    pad: ui.Insets.xy(6.0, 2.0),
+                    bg: .Some(if is_group_drop { pal.card_active_bg } else { row_bg }),
+                    border_w: if is_group_drop { 1.5 } else { 0.0 },
+                    border: if is_group_drop { .Some(pal.accent) } else { .None },
+                    pad: ui.Insets { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 + Document.layer_depth(app.model.document, i).to_f32() * 12.0 },
                 }),
             }) { mut v =>
                 let accent_bar_color = if selected { pal.accent } else { ui.Color.clear() }
@@ -2357,7 +2408,14 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                         pad: ui.Insets.xy(4.0, 3.0),
                         radius: 4.0,
                     })
-                    v.button_box("layer-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectLayer(i))
+                    if app.model.document.layers[i].kind == .Group {
+                        let glyph: str = if app.model.document.layers[i].collapsed { "+" } else { "-" }
+                        v.button_box("layer-group-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectGroup(app.model.document.layers[i].group_id))
+                        v.describe_click_label("Select group ${name}")
+                        v.button_box("layer-group-collapse-${i}", glyph, .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, sel_style, .ToggleGroupCollapsed(i))
+                    } else {
+                        v.button_box("layer-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectLayer(i))
+                    }
                     v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
                         match ev.kind {
                             .Start => .Some(.LayerDragStart(i, ev.y)),
@@ -2368,6 +2426,8 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                     })
                     let lbadge: str = if app.model.document.layers[i].kind == .Adjustment {
                         "ADJ"
+                    } else if app.model.document.layers[i].kind == .Group {
+                        "GRP"
                     } else if app.model.document.layers[i].kind == .LiveFilter {
                         "FLT"
                     } else if LayerFx.has_any(app.model.document.layers[i].fx) {
@@ -2394,17 +2454,26 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                             v.decorative()
                         }
                     }
-                    v.text("layer-pct-${i}", "${pct}%", text_style(mut v, 10.5, pal.muted))
+                    if app.model.document.layers[i].kind != .Group {
+                        v.text("layer-pct-${i}", "${pct}%", text_style(mut v, 10.5, pal.muted))
+                    }
                 }
             }
             studio_hsep(mut v, pal, "layer-row-sep-${i}")
+            }
             k += 1u64
         }
     }
 
     // Affinity Photo 2 style icon-only Layer footer bar (+, Duplicate, Mask, FX, Up, Down, Trash).
     let can_up: bool = active + 1u64 < count
+        && app.model.document.layers[active].kind != .Group
+        && app.model.document.layers[active + 1u64].kind != .Group
+        && app.model.document.layers[active].parent_group == app.model.document.layers[active + 1u64].parent_group
     let can_dn: bool = active > 0u64
+        && app.model.document.layers[active].kind != .Group
+        && app.model.document.layers[active - 1u64].kind != .Group
+        && app.model.document.layers[active].parent_group == app.model.document.layers[active - 1u64].parent_group
     let has_fx_active: bool = LayerFx.has_any(Model.active_layer_fx(app.model))
     studio_hsep(mut v, pal, "layer-footer-sep")
     v.row("layer-actions", ui.Box {
@@ -2412,8 +2481,15 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
         style: v.style(ui.Style { pad: ui.Insets.xy(4.0, 2.0) }),
     }) { mut v =>
         studio_chrome_btn(mut v, pal, "layer-add", "New pixel layer", 4u8, false, false, .AddLayer)
+        studio_chrome_btn(mut v, pal, "layer-group", "Create group around active layer", 11u8, false, false, .CreateGroup)
+        let active_parent: u64 = if active < count { app.model.document.layers[active].parent_group } else { 0u64 }
+        let ungroup_disabled: bool = app.selected_group_id == 0u64 && active_parent == 0u64
+        studio_chrome_btn(mut v, pal, "layer-ungroup", "Ungroup selected group or active layer", 12u8, false, ungroup_disabled, .UngroupActive)
         studio_chrome_btn(mut v, pal, "layer-duplicate", "Duplicate active layer", 5u8, false, false, .DuplicateLayer)
         studio_seg_btn(mut v, pal, "layer-mask-btn", if Model.editing_mask(app.model) { "Mask*" } else { "Mask" }, Model.active_has_mask(app.model), if Model.active_has_mask(app.model) { .ToggleEditMask } else { .AddRasterMask })
+        if Model.active_has_mask(app.model) {
+            studio_stepper_btn(mut v, pal, "layer-mask-remove-btn", "x", .RemoveRasterMask)
+        }
         studio_seg_btn(mut v, pal, "layer-fx-btn", "FX", has_fx_active, .OpenLayerFxDialog)
         studio_vsep(mut v, pal, "layer-act-sep", 14.0f32)
         let up_st = v.style(ui.Style {
@@ -2933,7 +3009,7 @@ fn draw_preferences_dialog(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.
     ui.kit.dialog(mut v, "prefs-dialog", true, "UI Preferences", theme, .CloseDialog) { mut v =>
         v.text("prefs-theme-lbl", "Theme (WCAG min ${wcag_tenths / 10i64}.${wcag_tenths % 10i64}:1)", text_style(mut v, 12.0, pal.muted))
         v.row("prefs-theme-row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            let themes: [StudioTheme; 3] = [.VampixRed, .StudioBlue, .VampixLight]
+            let themes: [StudioTheme; 4] = [.VampixRed, .StudioBlue, .VampixLight, .ClassicCs6]
             for st in themes {
                 ui.kit.button(mut v, "theme-${st}", studio_theme_name(st), ui.kit.ButtonStyle {
                     kind: if cur_theme == st { .Primary } else { .Secondary },
@@ -3363,6 +3439,13 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         }
                         v.on_click(.Persona(p))
                         v.describe_click_label("${persona_name(p)} Persona")
+                        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
+                            match ev.kind {
+                                .Move => .Send(.HoverPersona(.Some(p))),
+                                .Leave => .Send(.HoverPersona(.None)),
+                                _ => .Pass,
+                            }
+                        })
                     }
                     studio_vsep(mut v, pal, "sep-p1", 18.0f32)
                     studio_chrome_btn(mut v, pal, "view-split", "Toggle Split View", 2u8, Model.split_view(app.model), false, .ToggleSplitView)
@@ -3886,10 +3969,17 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     style: v.style(ui.Style { bg: .Some(pal.chrome_grad_b), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
                 }) { mut v =>
                     v.text("adj-param-title", "Adjustment: ${adjustment_name(adj.kind)}", text_style(mut v, 11.5, pal.accent))
-                    v.text("adj-p1-lbl", "Strength", text_style(mut v, 11.0, pal.muted))
-                    ui.kit.slider(mut v, "adj-p1-sl", "Adjustment parameter", adj.p1, ui.kit.SliderSpec {
-                        min: -1.0f32, max: 2.0f32, step: 0.05f32, width: 140.0f32,
-                    }, theme, |val: f32| -> Action { .AdjustActiveAdjP1(val) })
+                    let param: u32 = 0u32
+                    while param < adjustment_param_count(adj.kind) {
+                        let slot: u32 = adjustment_param_slot(adj.kind, param)
+                        let value: f32 = if slot == 0u32 { adj.p1 } else if slot == 1u32 { adj.p2 } else { adj.p3 }
+                        let (lo, hi) = adjustment_param_range(adj.kind, param)
+                        let label: str = adjustment_param_label(adj.kind, param)
+                        ui.kit.slider(mut v, "adj-param-${param}", label, value, ui.kit.SliderSpec {
+                            min: lo, max: hi, step: if hi - lo > 10.0f32 { 1.0f32 } else { 0.02f32 }, width: 118.0f32,
+                        }, theme, |val: f32| -> Action { .AdjustActiveAdjParam(param, val) })
+                        param += 1u32
+                    }
                 }
             } else if Model.active_live_filter(app.model) is .Some(flt) {
                 v.row("flt-param-bar", ui.Box {
@@ -4132,6 +4222,9 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                                 studio_menu_section(mut v, pal, "m-l-h1", "LAYER & MASKS")
                                 studio_menu_item(mut v, pal, "m-l-new", "New Pixel Layer", "", false, .AddLayer)
                                 studio_menu_item(mut v, pal, "m-l-mask", "Add Raster Mask", "", Model.active_has_mask(app.model), .AddRasterMask)
+                                if Model.active_has_mask(app.model) {
+                                    studio_menu_item(mut v, pal, "m-l-rm-mask", "Remove Raster Mask", "", false, .RemoveRasterMask)
+                                }
                                 studio_menu_item(mut v, pal, "m-l-clip", "Clip to Layer Below", if Model.active_clip_to_below(app.model) { "ON" } else { "" }, Model.active_clip_to_below(app.model), .ToggleClipToBelow)
                                 studio_menu_item(mut v, pal, "m-l-fx", "Layer Effects (FX)...", "FX", LayerFx.has_any(Model.active_layer_fx(app.model)), .OpenLayerFxDialog)
                                 studio_menu_item(mut v, pal, "m-l-freq", "Frequency Separation", "Low/High", false, .ApplyFrequencySeparation)
@@ -4210,6 +4303,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                                 studio_menu_item(mut v, pal, "m-theme-red", "Vampix Red", "", Model.theme(app.model) == .VampixRed, .SetTheme(.VampixRed))
                                 studio_menu_item(mut v, pal, "m-theme-blue", "Studio Blue", "", Model.theme(app.model) == .StudioBlue, .SetTheme(.StudioBlue))
                                 studio_menu_item(mut v, pal, "m-theme-light", "Vampix Light", "", Model.theme(app.model) == .VampixLight, .SetTheme(.VampixLight))
+                                studio_menu_item(mut v, pal, "m-theme-cs6", "Classic CS6", "Light Silver", Model.theme(app.model) == .ClassicCs6, .SetTheme(.ClassicCs6))
                                 studio_hsep(mut v, pal, "m-pref-s2")
                                 studio_menu_item(mut v, pal, "m-reduced-mot", "Reduced Motion", if Model.reduced_motion(app.model) { "ON" } else { "OFF" }, Model.reduced_motion(app.model), .ToggleReducedMotion)
                                 studio_menu_item(mut v, pal, "m-shortcuts", "Keyboard Shortcuts", "?", false, .ToggleShortcuts)
@@ -4417,6 +4511,32 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
             }
         }
 
+        if app.hovered_persona is .Some(hp) {
+            v.col("persona-tooltip-wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                style: v.style(ui.Style {
+                    pad: ui.Insets { top: 68.0, right: 0.0, bottom: 0.0, left: 8.0 },
+                    overlay: true,
+                    blocks_input: false,
+                }),
+            }) { mut v =>
+                v.row("persona-tooltip", ui.Box {
+                    w: .Hug, h: .Hug,
+                    style: v.style(ui.Style {
+                        bg: .Some(pal.tooltip_bg),
+                        border_w: 1.0,
+                        border: .Some(pal.accent),
+                        pad: ui.Insets.xy(9.0, 4.0),
+                        radius: 5.0,
+                    }),
+                }) { mut v =>
+                    v.text("persona-tooltip-text", persona_tooltip(hp), text_style(mut v, 11.5, pal.tooltip_text))
+                    v.decorative()
+                }
+                v.decorative()
+            }
+        }
+
         if app.hovered_tool is .Some(ht) {
             v.col("tool-tooltip-wrap", ui.Box {
                 w: .Fill, h: .Fill, align: .Start, justify: .Start,
@@ -4567,7 +4687,10 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
                     .LayerOpacity => {
                         let p: u32 = if val > 100u32 { 100u32 } else { val }
                         let b: u8 = ((p * 255u32 + 50u32) / 100u32).to_u8()
-                        apply(mut app.model, .SetActiveOpacity(b))
+                        let opacity_index: u64 = if app.selected_group_id != 0u64 {
+                            match Document.group_index(app.model.document, app.selected_group_id) { .Some(gi) => gi, .None => app.model.document.active_layer }
+                        } else { app.model.document.active_layer }
+                        update(mut app.model, .SetLayerOpacity(opacity_index, b))
                     },
                     .SelBrushSize => {
                         let s: u32 = if val < 2u32 { 2u32 } else if val > 256u32 { 256u32 } else { val }
@@ -4686,6 +4809,7 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
             }
         },
         .SelectLayer(i) => {
+            app.selected_group_id = 0u64
             let now_ns: u64 = app.last_event_ns
             let is_dbl: bool = app.last_layer_click_idx == .Some(i)
                 && (now_ns == 0u64 || (now_ns >= app.last_layer_click_ns && now_ns - app.last_layer_click_ns <= 450_000_000u64))
@@ -4699,28 +4823,58 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
                 app.last_layer_click_ns = now_ns
             }
         },
+        .SelectGroup(gid) => { app.selected_group_id = gid },
+        .SetActiveOpacity(v) => {
+            let idx: u64 = if app.selected_group_id != 0u64 {
+                match Document.group_index(app.model.document, app.selected_group_id) { .Some(gi) => gi, .None => app.model.document.active_layer }
+            } else { app.model.document.active_layer }
+            if idx < app.model.document.layers.len() && app.model.document.layers[idx].opacity != v { update(mut app.model, .SetLayerOpacity(idx, v)) }
+        },
+        .StepBlendMode(d) => {
+            let idx: u64 = if app.selected_group_id != 0u64 {
+                match Document.group_index(app.model.document, app.selected_group_id) { .Some(gi) => gi, .None => app.model.document.active_layer }
+            } else { app.model.document.active_layer }
+            if idx < app.model.document.layers.len() {
+                update(mut app.model, .SetLayerBlendMode(idx, blend_mode_step(app.model.document.layers[idx].blend_mode, d)))
+            }
+        },
+        .CreateGroup => {
+            update(mut app.model, .CreateGroup)
+            let active: u64 = app.model.document.active_layer
+            if active < app.model.document.layers.len() { app.selected_group_id = app.model.document.layers[active].parent_group }
+        },
+        .UngroupActive => {
+            if app.selected_group_id != 0u64 {
+                update(mut app.model, .UngroupGroup(app.selected_group_id))
+                app.selected_group_id = 0u64
+            } else { update(mut app.model, .UngroupActive) }
+        },
         .LayerDragStart(src, y) => {
             app.layer_drag_src = .Some(src)
             app.layer_drag_dst = .Some(src)
             app.layer_drag_start_y = y
         },
         .LayerDragMove(src, y) => {
-            let count: i64 = app.model.document.layers.len().to_i64()
+            let count: i64 = Document.visible_layer_count(app.model.document).to_i64()
             if count > 1i64 {
                 let dy: f32 = y - app.layer_drag_start_y
-                let step_f: f32 = dy / 38.0f32
+                let step_f: f32 = dy / 33.0f32
                 let step_i: i64 = if step_f >= 0.0f32 { (step_f + 0.5f32).to_i64() } else { (step_f - 0.5f32).to_i64() }
-                // Layers render top-to-bottom (highest index on top), so dragging down decreases index.
-                let raw: i64 = src.to_i64() - step_i
+                let start_rank: i64 = Document.visible_layer_rank(app.model.document, src).to_i64()
+                let raw: i64 = start_rank + step_i
                 let clamped: i64 = if raw < 0i64 { 0i64 } else if raw >= count { count - 1i64 } else { raw }
-                app.layer_drag_dst = .Some(clamped.to_u64())
+                app.layer_drag_dst = Document.layer_at_visible_rank(app.model.document, clamped.to_u64())
             }
         },
         .LayerDragEnd => {
             if app.layer_drag_src is .Some(src) {
                 if app.layer_drag_dst is .Some(dst) {
                     if src != dst {
-                        update(mut app.model, .ReorderLayer(src, dst))
+                        if dst < app.model.document.layers.len() && app.model.document.layers[dst].kind == .Group {
+                            update(mut app.model, .MoveLayerIntoGroup(src, dst))
+                        } else {
+                            update(mut app.model, .ReorderLayer(src, dst))
+                        }
                         app.last_layer_click_idx = .None
                     } else {
                         let now_ns: u64 = app.last_event_ns
@@ -4811,6 +4965,7 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
             app.wheel_h = h; app.wheel_s = s; app.wheel_v = vv
         },
         .HoverTool(ht) => { app.hovered_tool = ht },
+        .HoverPersona(hp) => { app.hovered_persona = hp },
         .LeftSplitStart(x) => {
             app.split_drag_start_x = x
             app.split_drag_start_w = app.left_dock_w

@@ -1283,31 +1283,81 @@ int32_t blood_ui_desktop_clipboard_read_png(uint64_t *out_token, uint64_t *out_l
     if (!OpenClipboard(NULL)) return BLOOD_DESKTOP_ERR_FAILED;
 
     HANDLE hdata = GetClipboardData(fmt);
+    bool dib = false;
+    if (hdata == NULL) {
+        hdata = GetClipboardData(CF_DIBV5);
+        dib = hdata != NULL;
+    }
+    if (hdata == NULL) {
+        hdata = GetClipboardData(CF_DIB);
+        dib = hdata != NULL;
+    }
     if (hdata == NULL) {
         CloseClipboard();
         return BLOOD_DESKTOP_OK;
     }
     SIZE_T gsize = GlobalSize(hdata);
-    if (gsize == 0u) {
+    if (gsize == 0u || (uint64_t)gsize > BLOOD_DESKTOP_MAX_CLIPBOARD_PNG_BYTES) {
         CloseClipboard();
-        return BLOOD_DESKTOP_OK;
-    }
-    if ((uint64_t)gsize > BLOOD_DESKTOP_MAX_CLIPBOARD_PNG_BYTES) {
-        CloseClipboard();
-        return BLOOD_DESKTOP_ERR_FAILED;
+        return gsize == 0u ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
     }
     const void *src = GlobalLock(hdata);
     if (src == NULL) {
         CloseClipboard();
         return BLOOD_DESKTOP_ERR_FAILED;
     }
-    uint8_t *copy = (uint8_t *)malloc((size_t)gsize);
+    SIZE_T prefix = dib ? 14u : 0u;
+    uint8_t *copy = (uint8_t *)malloc((size_t)gsize + prefix);
     if (copy == NULL) {
         GlobalUnlock(hdata);
         CloseClipboard();
         return BLOOD_DESKTOP_ERR_FAILED;
     }
-    memcpy(copy, src, (size_t)gsize);
+    if (dib) {
+        const uint8_t *dib_bytes = (const uint8_t *)src;
+        uint32_t header_size = 0u;
+        uint32_t clr_used = 0u;
+        uint32_t compression = 0u;
+        uint16_t bit_count = 0u;
+        if (gsize < 40u) {
+            free(copy);
+            GlobalUnlock(hdata);
+            CloseClipboard();
+            return BLOOD_DESKTOP_ERR_FAILED;
+        }
+        memcpy(&header_size, dib_bytes, sizeof(header_size));
+        memcpy(&bit_count, dib_bytes + 14u, sizeof(bit_count));
+        memcpy(&compression, dib_bytes + 16u, sizeof(compression));
+        memcpy(&clr_used, dib_bytes + 32u, sizeof(clr_used));
+        if (header_size < 40u || header_size > gsize || gsize > UINT32_MAX - 14u) {
+            free(copy);
+            GlobalUnlock(hdata);
+            CloseClipboard();
+            return BLOOD_DESKTOP_ERR_FAILED;
+        }
+        uint64_t pixel_offset = 14u + (uint64_t)header_size;
+        if (header_size == 40u && (compression == BI_BITFIELDS || compression == 6u)) {
+            pixel_offset += compression == 6u ? 16u : 12u;
+        }
+        if (clr_used == 0u && bit_count <= 8u) clr_used = 1u << bit_count;
+        if (bit_count <= 8u) pixel_offset += (uint64_t)clr_used * 4u;
+        if (pixel_offset > (uint64_t)gsize + 14u || pixel_offset < 14u + (uint64_t)header_size) {
+            free(copy);
+            GlobalUnlock(hdata);
+            CloseClipboard();
+            return BLOOD_DESKTOP_ERR_FAILED;
+        }
+        copy[0] = 'B'; copy[1] = 'M';
+        uint32_t file_size = (uint32_t)gsize + 14u;
+        uint32_t file_offset = (uint32_t)pixel_offset;
+        memcpy(copy + 2u, &file_size, sizeof(file_size));
+        memset(copy + 6u, 0, 4u);
+        memcpy(copy + 10u, &file_offset, sizeof(file_offset));
+        memcpy(copy + 14u, src, (size_t)gsize);
+        gsize += 14u;
+    } else {
+        memcpy(copy, src, (size_t)gsize);
+    }
     GlobalUnlock(hdata);
     CloseClipboard();
 

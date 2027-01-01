@@ -56,6 +56,67 @@ pub fn adjustment_name(k: AdjustmentKind) -> str {
     }
 }
 
+pub fn adjustment_param_count(k: AdjustmentKind) -> u32 {
+    match k {
+        .Levels | .Hsl | .Recolor | .BlackAndWhite | .ChannelMixer
+        | .SelectiveColor | .ColorBalance | .LensFilter => 3u32,
+        .WhiteBalance | .BrightnessContrast | .Vibrance | .Exposure
+        | .ShadowsHighlights | .SplitToning => 2u32,
+        .Posterize | .Threshold | .Curves | .Invert | .SoftProof | .Lut3d
+        | .Ocio | .ProceduralTexture => 1u32,
+        .GradientMap => 0u32,
+    }
+}
+
+pub fn adjustment_param_slot(k: AdjustmentKind, visible_index: u32) -> u32 {
+    if k == .Curves { return 1u32 }
+    visible_index
+}
+
+pub fn adjustment_param_label(k: AdjustmentKind, visible_index: u32) -> str {
+    match k {
+        .Levels => match visible_index { 0u32 => "Black", 1u32 => "Gamma", _ => "White" },
+        .WhiteBalance => if visible_index == 0u32 { "Temperature" } else { "Tint" },
+        .Hsl => match visible_index { 0u32 => "Hue", 1u32 => "Saturation", _ => "Lightness" },
+        .Recolor => match visible_index { 0u32 => "Hue", 1u32 => "Saturation", _ => "Lightness" },
+        .BlackAndWhite => match visible_index { 0u32 => "Red mix", 1u32 => "Green mix", _ => "Blue mix" },
+        .BrightnessContrast => if visible_index == 0u32 { "Brightness" } else { "Contrast" },
+        .Posterize => "Levels",
+        .Vibrance => if visible_index == 0u32 { "Vibrance" } else { "Saturation" },
+        .Exposure => if visible_index == 0u32 { "Exposure" } else { "Offset" },
+        .ShadowsHighlights => if visible_index == 0u32 { "Shadows" } else { "Highlights" },
+        .Threshold => "Threshold",
+        .Curves => "Midpoint",
+        .ChannelMixer => match visible_index { 0u32 => "Red gain", 1u32 => "Green gain", _ => "Blue gain" },
+        .GradientMap => match visible_index { 0u32 => "Shadow tint", 1u32 => "Midtone tint", _ => "Highlight tint" },
+        .SelectiveColor => match visible_index { 0u32 => "Red", 1u32 => "Green", _ => "Blue" },
+        .ColorBalance => match visible_index { 0u32 => "Red", 1u32 => "Green", _ => "Blue" },
+        .Invert => "Strength",
+        .SoftProof => "Gamut strength",
+        .Lut3d => "LUT strength",
+        .LensFilter => match visible_index { 0u32 => "Strength", 1u32 => "Warmth", _ => "Tint" },
+        .SplitToning => if visible_index == 0u32 { "Highlights" } else { "Shadows" },
+        .Ocio => "Exposure",
+        .ProceduralTexture => "Frequency",
+    }
+}
+
+pub fn adjustment_param_range(k: AdjustmentKind, visible_index: u32) -> (f32, f32) {
+    if k == .Recolor && visible_index == 0u32 { return (0.0f32, 360.0f32) }
+    if k == .Posterize { return (2.0f32, 16.0f32) }
+    if k == .Levels && visible_index == 1u32 { return (0.1f32, 3.0f32) }
+    if k == .ChannelMixer { return (0.0f32, 2.0f32) }
+    if k == .LensFilter && visible_index > 0u32 { return (0.0f32, 255.0f32) }
+    if k == .Ocio { return (0.1f32, 3.0f32) }
+    if k == .ProceduralTexture { return (0.01f32, 0.5f32) }
+    if k == .BrightnessContrast || k == .ShadowsHighlights
+        || k == .SelectiveColor || k == .ColorBalance
+        || k == .WhiteBalance || k == .Hsl || k == .Recolor
+    { return (-1.0f32, 1.0f32) }
+    if k == .Exposure && visible_index == 0u32 { return (-3.0f32, 3.0f32) }
+    (0.0f32, 1.0f32)
+}
+
 @derive(Show, Copy)
 pub struct AdjustmentParams {
     kind: AdjustmentKind,
@@ -257,7 +318,10 @@ pub fn apply_adjustment_rgba(adj: AdjustmentParams, mut rgba: [u8], w: u32, h: u
                     nb = adj_clamp01(b + adj.p3 * 0.4f32)
                 },
                 .Invert => {
-                    nr = 1.0f32 - r; ng = 1.0f32 - g; nb = 1.0f32 - b
+                    let strength: f32 = adj_clamp01(adj.p1)
+                    nr = r + (1.0f32 - 2.0f32 * r) * strength
+                    ng = g + (1.0f32 - 2.0f32 * g) * strength
+                    nb = b + (1.0f32 - 2.0f32 * b) * strength
                 },
                 .SoftProof => {
                     // Simulate CMYK gamut compression (desaturate extreme neons)

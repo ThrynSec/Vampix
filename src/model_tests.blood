@@ -956,9 +956,11 @@ test "all three studio themes meet wcag 2.1 aa contrast ratio >= 4.5" {
     let r_red: f64 = theme_wcag_min_contrast(.VampixRed)
     let r_blue: f64 = theme_wcag_min_contrast(.StudioBlue)
     let r_light: f64 = theme_wcag_min_contrast(.VampixLight)
+    let r_cs6: f64 = theme_wcag_min_contrast(.ClassicCs6)
     assert r_red >= 4.5
     assert r_blue >= 4.5
     assert r_light >= 4.5
+    assert r_cs6 >= 4.5
 }
 
 test "preferences state updates theme backdrop gamma handle size reduced motion and fg bg" {
