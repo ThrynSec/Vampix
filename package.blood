@@ -2,7 +2,7 @@ Package {
     name: "vampix"
     src: "src"
     entry: "vampix.main"
-    version: "0.7.2"
+    version: "0.8.0"
     caps: [.Fs]
     deps: [
         Dep { name: "ui", caps: [], allow_ffi: true }

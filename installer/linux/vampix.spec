@@ -3,7 +3,7 @@
 %global __requires_exclude ^libwgpu_native\.so.*$
 
 Name:           vampix
-Version:        0.7.2
+Version:        0.8.0
 Release:        1%{?dist}
 Summary:        Native photo editor and digital illustration studio written in Blood
 

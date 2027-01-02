@@ -6,7 +6,7 @@ set -euo pipefail
 #   ./installer/linux/build-linux-packages.sh [all|build|deb|rpm]
 
 MODE="${1:-all}"
-VERSION="0.7.2"
+VERSION="0.8.0"
 ARCH_DEB="amd64"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST="$ROOT/dist"

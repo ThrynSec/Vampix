@@ -2676,18 +2676,38 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                         let glyph: str = if app.model.document.layers[i].collapsed { "+" } else { "-" }
                         v.button_box("layer-group-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectGroup(app.model.document.layers[i].group_id))
                         v.describe_click_label("Select group ${name}")
+                        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
+                            match ev.kind {
+                                .Down { button, .. } => if button == .Right {
+                                    .Send(.OpenLayerCtx(i, ev.rect.x + ev.x, ev.rect.y + ev.y))
+                                } else {
+                                    .Pass
+                                },
+                                _ => .Pass,
+                            }
+                        })
                         v.button_box("layer-group-collapse-${i}", glyph, .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, sel_style, .ToggleGroupCollapsed(i))
                     } else {
                         v.button_box("layer-select-${i}", name, .Fill, .Fixed { pt: 24.0 }, sel_style, .SelectLayer(i))
+                        v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+                            match ev.kind {
+                                .Start => .Some(.LayerDragStart(i, ev.y)),
+                                .Move => .Some(.LayerDragMove(i, ev.y)),
+                                .End => .Some(.LayerDragEnd),
+                                .Cancel => .Some(.LayerDragCancel),
+                            }
+                        })
+                        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
+                            match ev.kind {
+                                .Down { button, .. } => if button == .Right {
+                                    .Send(.OpenLayerCtx(i, ev.rect.x + ev.x, ev.rect.y + ev.y))
+                                } else {
+                                    .Pass
+                                },
+                                _ => .Pass,
+                            }
+                        })
                     }
-                    v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
-                        match ev.kind {
-                            .Start => .Some(.LayerDragStart(i, ev.y)),
-                            .Move => .Some(.LayerDragMove(i, ev.y)),
-                            .End => .Some(.LayerDragEnd),
-                            .Cancel => .Some(.LayerDragCancel),
-                        }
-                    })
                     let lbadge: str = if app.model.document.layers[i].locked {
                         "LOCK"
                     } else if app.model.document.layers[i].kind == .Adjustment {
@@ -2723,6 +2743,7 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                     if app.model.document.layers[i].kind != .Group {
                         v.text("layer-pct-${i}", "${pct}%", text_style(mut v, 10.5, pal.muted))
                     }
+                    studio_stepper_btn(mut v, pal, "layer-ctx-btn-${i}", "...", .OpenLayerCtx(i, 0.0f32, 320.0f32))
                 }
             }
             v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
@@ -2908,9 +2929,9 @@ fn draw_studio_dock(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, 
         w: .Fill, h: .Fixed { pt: 26.0 }, gap: 0.0, align: .Center,
         style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a) }),
     }) { mut v =>
-        studio_panel_tab(mut v, pal, "tab-color", "Color", app.top_studio_tab == 0u8, .SetTopStudioTab(0u8))
-        studio_panel_tab(mut v, pal, "tab-histogram", "Histogram", app.top_studio_tab == 1u8, .SetTopStudioTab(1u8))
-        studio_panel_tab(mut v, pal, "tab-info", "Info", app.top_studio_tab == 2u8, .SetTopStudioTab(2u8))
+        studio_panel_tab(mut v, pal, "tab-color", tr(app.lang, "Color"), app.top_studio_tab == 0u8, .SetTopStudioTab(0u8))
+        studio_panel_tab(mut v, pal, "tab-histogram", tr(app.lang, "Histogram"), app.top_studio_tab == 1u8, .SetTopStudioTab(1u8))
+        studio_panel_tab(mut v, pal, "tab-info", tr(app.lang, "Info"), app.top_studio_tab == 2u8, .SetTopStudioTab(2u8))
         v.space()
         ui.kit.button(mut v, "top-toggle", if app.top_studio_open { "v" } else { ">" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, theme, .ToggleTopStudio)
     }
@@ -4751,97 +4772,97 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     }) { mut v =>
                         match app.open_menu {
                             .File => {
-                                studio_menu_item(mut v, pal, "m-new", "New Document...", "N", false, .NewDialog)
-                                studio_menu_item(mut v, pal, "m-new-from-paste", "New from Paste", "", false, .NewFromPaste)
-                                studio_menu_item(mut v, pal, "m-open", "Open...", "O", false, .Open)
-                                studio_menu_item(mut v, pal, "m-save", "Save Project (.vmpx)", "Ctrl+S", false, .SaveProject)
-                                studio_menu_item(mut v, pal, "m-export", "Export...", "E", false, .OpenExportDialog)
+                                studio_menu_item(mut v, pal, "m-new", tr(app.lang, "New Document..."), "N", false, .NewDialog)
+                                studio_menu_item(mut v, pal, "m-new-from-paste", tr(app.lang, "New from Paste"), "", false, .NewFromPaste)
+                                studio_menu_item(mut v, pal, "m-open", tr(app.lang, "Open..."), "O", false, .Open)
+                                studio_menu_item(mut v, pal, "m-save", tr(app.lang, "Save Project (.vmpx)"), "Ctrl+S", false, .SaveProject)
+                                studio_menu_item(mut v, pal, "m-export", tr(app.lang, "Export..."), "E", false, .OpenExportDialog)
                                 studio_hsep(mut v, pal, "m-file-s1")
-                                studio_menu_item(mut v, pal, "m-cut", "Cut", "Ctrl+X", false, .CutClipboard)
-                                studio_menu_item(mut v, pal, "m-copy", "Copy", "Ctrl+C", false, .CopyClipboard)
-                                studio_menu_item(mut v, pal, "m-paste", "Paste", "Ctrl+V", false, .PasteClipboard)
+                                studio_menu_item(mut v, pal, "m-cut", tr(app.lang, "Cut"), "Ctrl+X", false, .CutClipboard)
+                                studio_menu_item(mut v, pal, "m-copy", tr(app.lang, "Copy"), "Ctrl+C", false, .CopyClipboard)
+                                studio_menu_item(mut v, pal, "m-paste", tr(app.lang, "Paste"), "Ctrl+V", false, .PasteClipboard)
                                 studio_hsep(mut v, pal, "m-file-s2")
-                                studio_menu_item(mut v, pal, "m-tab", "New Tab", "", false, .NewTab)
-                                studio_menu_item(mut v, pal, "m-recover", "Recover Autosave", ".vmpx", false, .RecoverAutosave)
+                                studio_menu_item(mut v, pal, "m-tab", tr(app.lang, "New Tab"), "", false, .NewTab)
+                                studio_menu_item(mut v, pal, "m-recover", tr(app.lang, "Recover Autosave"), ".vmpx", false, .RecoverAutosave)
                             },
                             .Document => {
-                                studio_menu_section(mut v, pal, "m-doc-h1", "CANVAS & DEPTH")
-                                studio_menu_item(mut v, pal, "m-resize-doc", "Resize Document...", "", false, .ResizeDocumentDialog)
-                                studio_menu_item(mut v, pal, "m-resize-canvas", "Resize Canvas...", "", false, .ResizeCanvasDialog)
-                                studio_menu_item(mut v, pal, "m-trim", "Trim Transparent Canvas", "", false, .TrimCanvas)
-                                studio_menu_item(mut v, pal, "m-scale-layer", "Scale Active Layer...", "", false, .ScaleLayerDialog)
+                                studio_menu_section(mut v, pal, "m-doc-h1", tr(app.lang, "CANVAS & DEPTH"))
+                                studio_menu_item(mut v, pal, "m-resize-doc", tr(app.lang, "Resize Document..."), "", false, .ResizeDocumentDialog)
+                                studio_menu_item(mut v, pal, "m-resize-canvas", tr(app.lang, "Resize Canvas..."), "", false, .ResizeCanvasDialog)
+                                studio_menu_item(mut v, pal, "m-trim", tr(app.lang, "Trim Transparent Canvas"), "", false, .TrimCanvas)
+                                studio_menu_item(mut v, pal, "m-scale-layer", tr(app.lang, "Scale Active Layer..."), "", false, .ScaleLayerDialog)
                                 studio_menu_item(mut v, pal, "m-bd-8", "Color Depth: RGBA/8", "8-bit", Model.bit_depth(app.model) == .Bits8, .SetBitDepth(.Bits8))
                                 studio_menu_item(mut v, pal, "m-bd-16", "Color Depth: RGBA/16", "16-bit", Model.bit_depth(app.model) == .Bits16, .SetBitDepth(.Bits16))
                                 studio_menu_item(mut v, pal, "m-bd-32", "Color Depth: RGBA/32 HDR", "32-bit", Model.bit_depth(app.model) == .Bits32Linear, .SetBitDepth(.Bits32Linear))
                                 studio_hsep(mut v, pal, "m-doc-grid-sep")
-                                studio_menu_section(mut v, pal, "m-doc-h2", "VIEW & GRIDS")
-                                studio_menu_item(mut v, pal, "m-mirror", "Mirror View", if Model.mirror_view(app.model) { "ON" } else { "" }, Model.mirror_view(app.model), .ToggleMirrorView)
-                                studio_menu_item(mut v, pal, "m-split", "Split View", if Model.split_view(app.model) { "ON" } else { "" }, Model.split_view(app.model), .ToggleSplitView)
-                                studio_menu_item(mut v, pal, "m-grid-sq", "Square Grid", if Model.grid_mode(app.model) == .Square { "ON" } else { "" }, Model.grid_mode(app.model) == .Square, .SetGridMode(if Model.grid_mode(app.model) == .Square { .Off } else { .Square }))
-                                studio_menu_item(mut v, pal, "m-grid-iso", "Isometric Grid", if Model.grid_mode(app.model) == .Isometric { "ON" } else { "" }, Model.grid_mode(app.model) == .Isometric, .SetGridMode(if Model.grid_mode(app.model) == .Isometric { .Off } else { .Isometric }))
-                                studio_menu_item(mut v, pal, "m-snap-grid", "Snap to Grid", if Model.snap_to_grid(app.model) { "ON" } else { "OFF" }, Model.snap_to_grid(app.model), .ToggleSnapToGrid)
+                                studio_menu_section(mut v, pal, "m-doc-h2", tr(app.lang, "VIEW & GRIDS"))
+                                studio_menu_item(mut v, pal, "m-mirror", tr(app.lang, "Mirror View"), if Model.mirror_view(app.model) { "ON" } else { "" }, Model.mirror_view(app.model), .ToggleMirrorView)
+                                studio_menu_item(mut v, pal, "m-split", tr(app.lang, "Split View"), if Model.split_view(app.model) { "ON" } else { "" }, Model.split_view(app.model), .ToggleSplitView)
+                                studio_menu_item(mut v, pal, "m-grid-sq", tr(app.lang, "Square Grid"), if Model.grid_mode(app.model) == .Square { "ON" } else { "" }, Model.grid_mode(app.model) == .Square, .SetGridMode(if Model.grid_mode(app.model) == .Square { .Off } else { .Square }))
+                                studio_menu_item(mut v, pal, "m-grid-iso", tr(app.lang, "Isometric Grid"), if Model.grid_mode(app.model) == .Isometric { "ON" } else { "" }, Model.grid_mode(app.model) == .Isometric, .SetGridMode(if Model.grid_mode(app.model) == .Isometric { .Off } else { .Isometric }))
+                                studio_menu_item(mut v, pal, "m-snap-grid", tr(app.lang, "Snap to Grid"), if Model.snap_to_grid(app.model) { "ON" } else { "OFF" }, Model.snap_to_grid(app.model), .ToggleSnapToGrid)
                                 studio_hsep(mut v, pal, "m-doc-comp-sep")
-                                studio_menu_section(mut v, pal, "m-doc-h3", "COMPUTATIONAL")
-                                studio_menu_item(mut v, pal, "m-hdr-merge", "HDR Merge", "Layers", false, .RunHdrMerge)
-                                studio_menu_item(mut v, pal, "m-focus-merge", "Focus Merge", "Layers", false, .RunFocusMerge)
-                                studio_menu_item(mut v, pal, "m-pano-stitch", "Panorama Stitch", "Layers", false, .RunPanoramaStitch)
-                                studio_menu_item(mut v, pal, "m-stack-med", "Live Stack: Median", "Stack", false, .RunLiveStack(.Median))
-                                studio_menu_item(mut v, pal, "m-stack-mean", "Live Stack: Mean", "Stack", false, .RunLiveStack(.Mean))
-                                studio_menu_item(mut v, pal, "m-astro-stack", "Astrophotography Stack", "Astro", false, .RunAstroStack)
+                                studio_menu_section(mut v, pal, "m-doc-h3", tr(app.lang, "COMPUTATIONAL"))
+                                studio_menu_item(mut v, pal, "m-hdr-merge", tr(app.lang, "HDR Merge"), "Layers", false, .RunHdrMerge)
+                                studio_menu_item(mut v, pal, "m-focus-merge", tr(app.lang, "Focus Merge"), "Layers", false, .RunFocusMerge)
+                                studio_menu_item(mut v, pal, "m-pano-stitch", tr(app.lang, "Panorama Stitch"), "Layers", false, .RunPanoramaStitch)
+                                studio_menu_item(mut v, pal, "m-stack-med", tr(app.lang, "Live Stack: Median"), "Stack", false, .RunLiveStack(.Median))
+                                studio_menu_item(mut v, pal, "m-stack-mean", tr(app.lang, "Live Stack: Mean"), "Stack", false, .RunLiveStack(.Mean))
+                                studio_menu_item(mut v, pal, "m-astro-stack", tr(app.lang, "Astrophotography Stack"), "Astro", false, .RunAstroStack)
                                 studio_hsep(mut v, pal, "m-doc-studio-sep")
-                                studio_menu_section(mut v, pal, "m-doc-h4", "STUDIO PERSONAS & REFERENCE")
-                                studio_menu_item(mut v, pal, "m-ref-win", "Floating Reference Window", if app.ref_open { "ON" } else { "" }, app.ref_open, .ToggleRefWindow)
-                                studio_menu_item(mut v, pal, "m-p-comic", "Comic Studio Persona", if app.model.persona == .Comic { "ON" } else { "" }, app.model.persona == .Comic, .Persona(.Comic))
-                                studio_menu_item(mut v, pal, "m-p-anim", "Animation Studio Persona", if app.model.persona == .Animation { "ON" } else { "" }, app.model.persona == .Animation, .Persona(.Animation))
+                                studio_menu_section(mut v, pal, "m-doc-h4", tr(app.lang, "STUDIO PERSONAS & REFERENCE"))
+                                studio_menu_item(mut v, pal, "m-ref-win", tr(app.lang, "Floating Reference Window"), if app.ref_open { "ON" } else { "" }, app.ref_open, .ToggleRefWindow)
+                                studio_menu_item(mut v, pal, "m-p-comic", tr(app.lang, "Comic Studio Persona"), if app.model.persona == .Comic { "ON" } else { "" }, app.model.persona == .Comic, .Persona(.Comic))
+                                studio_menu_item(mut v, pal, "m-p-anim", tr(app.lang, "Animation Studio Persona"), if app.model.persona == .Animation { "ON" } else { "" }, app.model.persona == .Animation, .Persona(.Animation))
                             },
                             .Layer => {
-                                studio_menu_section(mut v, pal, "m-l-h1", "LAYER & MASKS")
-                                studio_menu_item(mut v, pal, "m-l-new", "New Pixel Layer", "", false, .AddLayer)
-                                studio_menu_item(mut v, pal, "m-l-mask", "Add Raster Mask", "", Model.active_has_mask(app.model), .AddRasterMask)
+                                studio_menu_section(mut v, pal, "m-l-h1", tr(app.lang, "LAYER & MASKS"))
+                                studio_menu_item(mut v, pal, "m-l-new", tr(app.lang, "New Pixel Layer"), "", false, .AddLayer)
+                                studio_menu_item(mut v, pal, "m-l-mask", tr(app.lang, "Add Raster Mask"), "", Model.active_has_mask(app.model), .AddRasterMask)
                                 if Model.active_has_mask(app.model) {
-                                    studio_menu_item(mut v, pal, "m-l-rm-mask", "Remove Raster Mask", "", false, .RemoveRasterMask)
+                                    studio_menu_item(mut v, pal, "m-l-rm-mask", tr(app.lang, "Remove Raster Mask"), "", false, .RemoveRasterMask)
                                 }
-                                studio_menu_item(mut v, pal, "m-l-clip", "Clip to Layer Below", if Model.active_clip_to_below(app.model) { "ON" } else { "" }, Model.active_clip_to_below(app.model), .ToggleClipToBelow)
-                                studio_menu_item(mut v, pal, "m-l-fx", "Layer Effects (FX)...", "FX", LayerFx.has_any(Model.active_layer_fx(app.model)), .OpenLayerFxDialog)
-                                studio_menu_item(mut v, pal, "m-l-freq", "Frequency Separation", "Low/High", false, .ApplyFrequencySeparation)
+                                studio_menu_item(mut v, pal, "m-l-clip", tr(app.lang, "Clip to Layer Below"), if Model.active_clip_to_below(app.model) { "ON" } else { "" }, Model.active_clip_to_below(app.model), .ToggleClipToBelow)
+                                studio_menu_item(mut v, pal, "m-l-fx", tr(app.lang, "Layer Effects (FX)..."), "FX", LayerFx.has_any(Model.active_layer_fx(app.model)), .OpenLayerFxDialog)
+                                studio_menu_item(mut v, pal, "m-l-freq", tr(app.lang, "Frequency Separation"), "Low/High", false, .ApplyFrequencySeparation)
                                 studio_hsep(mut v, pal, "m-l-sep")
-                                studio_menu_section(mut v, pal, "m-l-h2", "ADJUSTMENT LAYERS")
-                                studio_menu_item(mut v, pal, "m-adj-levels", "Levels", "Adj", false, .AddAdjustment(.Levels))
-                                studio_menu_item(mut v, pal, "m-adj-curves", "Curves", "Adj", false, .AddAdjustment(.Curves))
-                                studio_menu_item(mut v, pal, "m-adj-exp", "Exposure", "Adj", false, .AddAdjustment(.Exposure))
+                                studio_menu_section(mut v, pal, "m-l-h2", tr(app.lang, "ADJUSTMENT LAYERS"))
+                                studio_menu_item(mut v, pal, "m-adj-levels", tr(app.lang, "Levels"), "Adj", false, .AddAdjustment(.Levels))
+                                studio_menu_item(mut v, pal, "m-adj-curves", tr(app.lang, "Curves"), "Adj", false, .AddAdjustment(.Curves))
+                                studio_menu_item(mut v, pal, "m-adj-exp", tr(app.lang, "Exposure"), "Adj", false, .AddAdjustment(.Exposure))
                                 studio_menu_item(mut v, pal, "m-adj-hsl", "HSL", "Adj", false, .AddAdjustment(.Hsl))
-                                studio_menu_item(mut v, pal, "m-adj-bw", "Black & White", "Adj", false, .AddAdjustment(.BlackAndWhite))
-                                studio_menu_item(mut v, pal, "m-adj-bc", "Brightness / Contrast", "Adj", false, .AddAdjustment(.BrightnessContrast))
-                                studio_menu_item(mut v, pal, "m-adj-vib", "Vibrance", "Adj", false, .AddAdjustment(.Vibrance))
-                                studio_menu_item(mut v, pal, "m-adj-wb", "White Balance", "Adj", false, .AddAdjustment(.WhiteBalance))
-                                studio_menu_item(mut v, pal, "m-adj-inv", "Invert", "Adj", false, .AddAdjustment(.Invert))
-                                studio_menu_item(mut v, pal, "m-adj-gmap", "Gradient Map", "Adj", false, .AddAdjustment(.GradientMap))
-                                studio_menu_item(mut v, pal, "m-adj-split", "Split Toning", "Adj", false, .AddAdjustment(.SplitToning))
-                                studio_menu_item(mut v, pal, "m-adj-lut", "3D LUT / Filmic", "Adj", false, .AddAdjustment(.Lut3d))
+                                studio_menu_item(mut v, pal, "m-adj-bw", tr(app.lang, "Black & White"), "Adj", false, .AddAdjustment(.BlackAndWhite))
+                                studio_menu_item(mut v, pal, "m-adj-bc", tr(app.lang, "Brightness / Contrast"), "Adj", false, .AddAdjustment(.BrightnessContrast))
+                                studio_menu_item(mut v, pal, "m-adj-vib", tr(app.lang, "Vibrance"), "Adj", false, .AddAdjustment(.Vibrance))
+                                studio_menu_item(mut v, pal, "m-adj-wb", tr(app.lang, "White Balance"), "Adj", false, .AddAdjustment(.WhiteBalance))
+                                studio_menu_item(mut v, pal, "m-adj-inv", tr(app.lang, "Invert"), "Adj", false, .AddAdjustment(.Invert))
+                                studio_menu_item(mut v, pal, "m-adj-gmap", tr(app.lang, "Gradient Map"), "Adj", false, .AddAdjustment(.GradientMap))
+                                studio_menu_item(mut v, pal, "m-adj-split", tr(app.lang, "Split Toning"), "Adj", false, .AddAdjustment(.SplitToning))
+                                studio_menu_item(mut v, pal, "m-adj-lut", tr(app.lang, "3D LUT / Filmic"), "Adj", false, .AddAdjustment(.Lut3d))
                             },
                             .Filters => {
-                                studio_menu_section(mut v, pal, "m-f-h1", "LIVE FILTERS")
-                                studio_menu_item(mut v, pal, "m-f-gblur", "Gaussian Blur", "Live", false, .AddLiveFilter(.GaussianBlur))
-                                studio_menu_item(mut v, pal, "m-f-mblur", "Motion Blur", "Live", false, .AddLiveFilter(.MotionBlur))
-                                studio_menu_item(mut v, pal, "m-f-rblur", "Radial Blur", "Live", false, .AddLiveFilter(.RadialBlur))
-                                studio_menu_item(mut v, pal, "m-f-usm", "Unsharp Mask", "Live", false, .AddLiveFilter(.UnsharpMask))
-                                studio_menu_item(mut v, pal, "m-f-clar", "Clarity", "Live", false, .AddLiveFilter(.Clarity))
-                                studio_menu_item(mut v, pal, "m-f-hp", "High Pass", "Live", false, .AddLiveFilter(.HighPass))
-                                studio_menu_item(mut v, pal, "m-f-den", "Denoise", "Live", false, .AddLiveFilter(.Denoise))
-                                studio_menu_item(mut v, pal, "m-f-noise", "Add Noise", "Live", false, .AddLiveFilter(.AddNoise))
-                                studio_menu_item(mut v, pal, "m-f-vig", "Vignette", "Live", false, .AddLiveFilter(.Vignette))
-                                studio_menu_item(mut v, pal, "m-f-half", "Halftone", "Live", false, .AddLiveFilter(.Halftone))
-                                studio_menu_item(mut v, pal, "m-f-twirl", "Twirl", "Live", false, .AddLiveFilter(.Twirl))
-                                studio_menu_item(mut v, pal, "m-f-rip", "Ripple", "Live", false, .AddLiveFilter(.Ripple))
-                                studio_menu_item(mut v, pal, "m-f-l3d", "3D Lighting", "Live", false, .AddLiveFilter(.Lighting3d))
+                                studio_menu_section(mut v, pal, "m-f-h1", tr(app.lang, "LIVE FILTERS"))
+                                studio_menu_item(mut v, pal, "m-f-gblur", tr(app.lang, "Gaussian Blur"), "Live", false, .AddLiveFilter(.GaussianBlur))
+                                studio_menu_item(mut v, pal, "m-f-mblur", tr(app.lang, "Motion Blur"), "Live", false, .AddLiveFilter(.MotionBlur))
+                                studio_menu_item(mut v, pal, "m-f-rblur", tr(app.lang, "Radial Blur"), "Live", false, .AddLiveFilter(.RadialBlur))
+                                studio_menu_item(mut v, pal, "m-f-usm", tr(app.lang, "Unsharp Mask"), "Live", false, .AddLiveFilter(.UnsharpMask))
+                                studio_menu_item(mut v, pal, "m-f-clar", tr(app.lang, "Clarity"), "Live", false, .AddLiveFilter(.Clarity))
+                                studio_menu_item(mut v, pal, "m-f-hp", tr(app.lang, "High Pass"), "Live", false, .AddLiveFilter(.HighPass))
+                                studio_menu_item(mut v, pal, "m-f-den", tr(app.lang, "Denoise"), "Live", false, .AddLiveFilter(.Denoise))
+                                studio_menu_item(mut v, pal, "m-f-noise", tr(app.lang, "Add Noise"), "Live", false, .AddLiveFilter(.AddNoise))
+                                studio_menu_item(mut v, pal, "m-f-vig", tr(app.lang, "Vignette"), "Live", false, .AddLiveFilter(.Vignette))
+                                studio_menu_item(mut v, pal, "m-f-half", tr(app.lang, "Halftone"), "Live", false, .AddLiveFilter(.Halftone))
+                                studio_menu_item(mut v, pal, "m-f-twirl", tr(app.lang, "Twirl"), "Live", false, .AddLiveFilter(.Twirl))
+                                studio_menu_item(mut v, pal, "m-f-rip", tr(app.lang, "Ripple"), "Live", false, .AddLiveFilter(.Ripple))
+                                studio_menu_item(mut v, pal, "m-f-l3d", tr(app.lang, "3D Lighting"), "Live", false, .AddLiveFilter(.Lighting3d))
                                 studio_hsep(mut v, pal, "m-f-sep")
-                                studio_menu_item(mut v, pal, "m-f-ewp", "Erase White Paper", "Apply", false, .ApplyDestructiveFilter(.EraseWhitePaper))
+                                studio_menu_item(mut v, pal, "m-f-ewp", tr(app.lang, "Erase White Paper"), tr(app.lang, "Apply"), false, .ApplyDestructiveFilter(.EraseWhitePaper))
                                 studio_hsep(mut v, pal, "m-f-3d-sep")
-                                studio_menu_section(mut v, pal, "m-f-h2", "3D SURFACE DEFORMATION")
-                                studio_menu_item(mut v, pal, "m-f-3d-cyl", "3D Cylinder Wrap", "3D", false, .Apply3DDeform(.Cylinder))
-                                studio_menu_item(mut v, pal, "m-f-3d-sph", "3D Sphere Projection", "3D", false, .Apply3DDeform(.Sphere))
-                                studio_menu_item(mut v, pal, "m-f-3d-cl", "3D Cloth Folds", "3D", false, .Apply3DDeform(.ClothWave))
-                                studio_menu_item(mut v, pal, "m-f-3d-pt", "3D Perspective Plane", "3D", false, .Apply3DDeform(.PerspectiveTilt))
+                                studio_menu_section(mut v, pal, "m-f-h2", tr(app.lang, "3D SURFACE DEFORMATION"))
+                                studio_menu_item(mut v, pal, "m-f-3d-cyl", tr(app.lang, "3D Cylinder Wrap"), "3D", false, .Apply3DDeform(.Cylinder))
+                                studio_menu_item(mut v, pal, "m-f-3d-sph", tr(app.lang, "3D Sphere Projection"), "3D", false, .Apply3DDeform(.Sphere))
+                                studio_menu_item(mut v, pal, "m-f-3d-cl", tr(app.lang, "3D Cloth Folds"), "3D", false, .Apply3DDeform(.ClothWave))
+                                studio_menu_item(mut v, pal, "m-f-3d-pt", tr(app.lang, "3D Perspective Plane"), "3D", false, .Apply3DDeform(.PerspectiveTilt))
                             },
                             .Stylus => {
                                 let scfg: StylusConfig = Model.stylus_config(app.model)
@@ -4881,21 +4902,21 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                             .Preferences => {
                                 studio_menu_item(mut v, pal, "m-prefs-modal", tr(app.lang, "UI Preferences..."), "", false, .OpenPreferences)
                                 studio_hsep(mut v, pal, "m-pref-s0")
-                                studio_menu_section(mut v, pal, "m-pref-h0", "LANGUAGE")
+                                studio_menu_section(mut v, pal, "m-pref-h0", tr(app.lang, "LANGUAGE"))
                                 studio_menu_item(mut v, pal, "m-lang-en", "English", "", app.lang == .English, .SetLanguage(.English))
                                 studio_menu_item(mut v, pal, "m-lang-fr", "Français", "", app.lang == .French, .SetLanguage(.French))
                                 studio_menu_item(mut v, pal, "m-lang-es", "Español", "", app.lang == .Spanish, .SetLanguage(.Spanish))
                                 studio_menu_item(mut v, pal, "m-lang-zh", "中文", "", app.lang == .Chinese, .SetLanguage(.Chinese))
                                 studio_menu_item(mut v, pal, "m-lang-ja", "日本語", "", app.lang == .Japanese, .SetLanguage(.Japanese))
                                 studio_hsep(mut v, pal, "m-pref-s1")
-                                studio_menu_section(mut v, pal, "m-pref-h1", "STUDIO THEME")
+                                studio_menu_section(mut v, pal, "m-pref-h1", tr(app.lang, "STUDIO THEME"))
                                 studio_menu_item(mut v, pal, "m-theme-red", "Vampix Red", "", Model.theme(app.model) == .VampixRed, .SetTheme(.VampixRed))
                                 studio_menu_item(mut v, pal, "m-theme-blue", "Studio Blue", "", Model.theme(app.model) == .StudioBlue, .SetTheme(.StudioBlue))
                                 studio_menu_item(mut v, pal, "m-theme-light", "Vampix Light", "", Model.theme(app.model) == .VampixLight, .SetTheme(.VampixLight))
                                 studio_menu_item(mut v, pal, "m-theme-cs6", "Classic CS6", "Light Silver", Model.theme(app.model) == .ClassicCs6, .SetTheme(.ClassicCs6))
                                 studio_hsep(mut v, pal, "m-pref-s2")
-                                studio_menu_item(mut v, pal, "m-reduced-mot", "Reduced Motion", if Model.reduced_motion(app.model) { "ON" } else { "OFF" }, Model.reduced_motion(app.model), .ToggleReducedMotion)
-                                studio_menu_item(mut v, pal, "m-shortcuts", "Keyboard Shortcuts", "?", false, .ToggleShortcuts)
+                                studio_menu_item(mut v, pal, "m-reduced-mot", tr(app.lang, "Reduced Motion"), if Model.reduced_motion(app.model) { "ON" } else { "OFF" }, Model.reduced_motion(app.model), .ToggleReducedMotion)
+                                studio_menu_item(mut v, pal, "m-shortcuts", tr(app.lang, "Keyboard Shortcuts"), "?", false, .ToggleShortcuts)
                             },
                             .None => {},
                         }
@@ -5120,7 +5141,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                             radius: 6.0,
                         }),
                     }) { mut v =>
-                        studio_menu_section(mut v, pal, "bm-hdr", "BLEND MODE")
+                        studio_menu_section(mut v, pal, "bm-hdr", tr(app.lang, "BLEND MODE"))
                         let bm: BlendMode = .Normal
                         for bi in 0u64..32u64 {
                             studio_menu_item(mut v, pal, "bm-opt-${bi}", blend_mode_name(bm), "", bm == cur_bm, .SetBlendMode(bm))
@@ -5145,30 +5166,32 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         style: v.style(ui.Style { pad: ui.Insets { top: top_pad, right: 16.0, bottom: 0.0, left: 0.0 } }),
                     }) { mut v =>
                         v.col("layer-ctx-card", ui.Box {
-                            w: .Fixed { pt: 215.0 }, h: .Hug, gap: 2.0,
+                            w: .Fixed { pt: 225.0 }, h: .Hug, gap: 2.0,
                             style: v.style(ui.Style {
+                                overlay: true,
+                                blocks_input: true,
                                 bg: .Some(pal.panel_bg),
                                 border_w: 1.0,
-                                border: .Some(pal.hairline),
+                                border: .Some(pal.accent),
                                 pad: ui.Insets.all(6.0),
                                 radius: 6.0,
                             }),
                         }) { mut v =>
                             studio_menu_section(mut v, pal, "lctx-hdr", app.model.document.layers[lci].name)
-                            studio_menu_item(mut v, pal, "lctx-copy", "Copy the layer", "", false, .CopyLayer(lci))
-                            studio_menu_item(mut v, pal, "lctx-cut", "Cut the layer", "", false, .CutLayer(lci))
-                            studio_menu_item(mut v, pal, "lctx-paste", "Paste the layer", "", false, .PasteCopiedLayer)
+                            studio_menu_item(mut v, pal, "lctx-copy", tr(app.lang, "Copy the layer"), "", false, .CopyLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-cut", tr(app.lang, "Cut the layer"), "", false, .CutLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-paste", tr(app.lang, "Paste the layer"), "", false, .PasteCopiedLayer)
                             studio_hsep(mut v, pal, "lctx-s1")
-                            studio_menu_item(mut v, pal, "lctx-vis", if is_vis { "Hide the layer" } else { "Show the layer" }, "", !is_vis, .ToggleLayer(lci))
-                            studio_menu_item(mut v, pal, "lctx-lock", if is_lk { "Unlock the layer" } else { "Lock the layer" }, if is_lk { "ON" } else { "" }, is_lk, .ToggleLayerLocked(lci))
-                            studio_menu_item(mut v, pal, "lctx-dup", "Duplicate the layer", "", false, .DuplicateLayer)
-                            studio_menu_item(mut v, pal, "lctx-del", "Delete the layer", "", false, .DeleteLayer)
+                            studio_menu_item(mut v, pal, "lctx-vis", tr(app.lang, if is_vis { "Hide the layer" } else { "Show the layer" }), "", !is_vis, .ToggleLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-lock", tr(app.lang, if is_lk { "Unlock the layer" } else { "Lock the layer" }), if is_lk { "ON" } else { "" }, is_lk, .ToggleLayerLocked(lci))
+                            studio_menu_item(mut v, pal, "lctx-dup", tr(app.lang, "Duplicate the layer"), "", false, .DuplicateLayer)
+                            studio_menu_item(mut v, pal, "lctx-del", tr(app.lang, "Delete the layer"), "", false, .DeleteLayer)
                             studio_hsep(mut v, pal, "lctx-s2")
-                            studio_menu_item(mut v, pal, "lctx-fuse-bot", "Fuse with bottom layer", "", false, .MergeLayerDown(lci))
-                            studio_menu_item(mut v, pal, "lctx-fuse-top", "Fuse with top layer", "", false, .MergeLayerUp(lci))
-                            studio_menu_item(mut v, pal, "lctx-fuse-all", "Fuse with all layers", "", false, .FlattenAllLayers)
+                            studio_menu_item(mut v, pal, "lctx-fuse-bot", tr(app.lang, "Fuse with bottom layer"), "", false, .MergeLayerDown(lci))
+                            studio_menu_item(mut v, pal, "lctx-fuse-top", tr(app.lang, "Fuse with top layer"), "", false, .MergeLayerUp(lci))
+                            studio_menu_item(mut v, pal, "lctx-fuse-all", tr(app.lang, "Fuse with all layers"), "", false, .FlattenAllLayers)
                             studio_hsep(mut v, pal, "lctx-s3")
-                            studio_menu_item(mut v, pal, "lctx-mask", "Make layer a mask", "", false, .MakeLayerMask(lci))
+                            studio_menu_item(mut v, pal, "lctx-mask", tr(app.lang, "Make layer a mask"), "", false, .MakeLayerMask(lci))
                         }
                     }
                 }
@@ -6245,7 +6268,7 @@ priv fn poll_vampix_inputs(
 fn run_app() -> u8 needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
     let width: f32 = 1440.0f32
     let height: f32 = 960.0f32
-    let sh = ui.Window.open(width, height, "Vampix", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true })
+    let sh = ui.Window.open(width, height, "Vampix", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: false })
     if !sh.is_open() { return 2u8 }
     let initial = Model.init(Document.blank(1200u32, 800u32))
     update(mut initial, .ZoomSet(fit_zoom(1200u32, 800u32)))
