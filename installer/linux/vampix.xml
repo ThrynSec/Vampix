@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-vampix-project">
+    <comment>Vampix Project File</comment>
+    <glob pattern="*.vmpx"/>
+    <icon name="vampix"/>
+  </mime-type>
+</mime-info>

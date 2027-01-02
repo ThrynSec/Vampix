@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "namespace": "app",
+  "formName": "package",
+  "window": {
+    "title": "BloodForm",
+    "width": 640,
+    "height": 420,
+    "theme": "dark"
+  },
+  "stateFields": [],
+  "messages": [],
+  "shortcuts": [],
+  "timers": [],
+  "root": {
+    "id": "n_my9dvyar_2",
+    "kind": "col",
+    "key": "root",
+    "box": {
+      "w": {
+        "kind": "fill"
+      },
+      "h": {
+        "kind": "fill"
+      },
+      "gap": 12,
+      "pad": {
+        "top": 20,
+        "right": 20,
+        "bottom": 20,
+        "left": 20
+      }
+    },
+    "style": {},
+    "children": []
+  }
+}

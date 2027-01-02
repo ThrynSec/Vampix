@@ -2,16 +2,17 @@ Package {
     name: "vampix"
     src: "src"
     entry: "vampix.main"
-    version: "0.1.0"
+    version: "0.8.0"
     caps: [.Fs]
     deps: [
         Dep { name: "ui", caps: [], allow_ffi: true }
+        Dep { name: "ui.tokens", caps: [] }
         Dep { name: "image", caps: [] }
         Dep { name: "color", caps: [] }
         Dep { name: "ui.desktop", caps: [], allow_ffi: true }
     ]
     test_deps: [Dep { name: "verify", caps: [] }]
     grants: [
-        Grant { via: ["ui", "gpu"], caps: [], allow_ffi: true }
+        Grant { source: .Blood, via: ["ui", "gpu"], caps: [], allow_ffi: true }
     ]
 }

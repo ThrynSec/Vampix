@@ -7,7 +7,7 @@
 **A fast, native, open-source photo editor and digital illustration studio written in Blood.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-d7263d.svg)](LICENSE)
-[![Language: Blood](https://img.shields.io/badge/Blood-0.0.25-1e1f24.svg)](#building-from-source)
+[![Language: Blood](https://img.shields.io/badge/Blood-0.0.30-1e1f24.svg)](#building-from-source)
 [![Status: Alpha](https://img.shields.io/badge/Status-Active%20Development-3898ec.svg)](#future-features)
 
 </div>
@@ -35,7 +35,7 @@ Vampix is free and open-source software licensed under the **GNU General Public 
 - **Document & Canvas Sizing:** Resize Document (Nearest, Bilinear, Bicubic, Lanczos resampling), Resize Canvas with 9-point anchor grid, physical unit conversion (`px`, `in`, `cm`, `mm`, `pt` at custom DPI), **Trim Transparent Canvas**, and interactive **Crop** with aspect presets, Thirds / Golden / Diagonal guides, and Straighten angle.
 
 ### Multi-Layer Editing & Transforms
-- **Full Layer Stack:** Add, duplicate, **Power Duplicate** (`Ctrl+J`), reorder via drag-and-drop or up/down controls, inline double-click rename, flat-color layer thumbnails, dedicated visibility toggle checkbox, opacity control, and last-layer deletion guard.
+- **Full Layer Stack:** Add, duplicate, **Power Duplicate** (`Ctrl+J`), reorder via drag-and-drop or up/down controls, inline double-click rename, flat-color layer thumbnails, dedicated visibility toggle checkbox, opacity control, and last-layer deletion guard. Organize layers into nested groups, collapse groups in the dock, drag layers into groups, and toggle group visibility.
 - **9-Handle Transform Box:** Interactive Move / Transform handles with default aspect-ratio lock (`Shift` for freeform), `Ctrl` center-anchored resizing, crossover horizontal/vertical flipping, and a 9th top rotation handle. Works on both active layers and active selections.
 - **Alignment & Skew:** One-click vector icon actions for Align (`Left`, `Center`, `Right`, `Top`, `Middle`, `Bottom`) and Skew (`X-`, `X+`, `Y-`, `Y+`).
 
@@ -56,7 +56,7 @@ Vampix is free and open-source software licensed under the **GNU General Public 
 
 ### File Formats & Clipboard
 - **Import & Export:** Open and export **PNG**, **JPEG** (adjustable quality), **WebP**, **GIF**, **BMP**, **QOI**, and **PPM**.
-- **Native Project Format (`.vmpx`):** Lossless multi-layer binary project container with optional undo history persistence.
+- **Native Project Format (`.vmpx`):** Multi-layer binary project container with optional undo history persistence. Version 2 saves nested group structure and collapsed state, and version 1 projects remain readable.
 - **Clipboard Integration:** `Ctrl+X` (Cut), `Ctrl+C` (Copy), `Ctrl+V` (Paste in place for selections, centered for external images, plus Explorer file paste), and **File -> New from Paste**.
 
 ---
@@ -97,7 +97,7 @@ src/
   model.blood             Domain model: documents, layers, history, tabs, tools, transforms
   selection.blood         Pixel-accurate SelectionMask engine & morphological/matting ops
   text_tool.blood         Frame Text & Shape Text layout, wrapping, and rasterization engine
-  vmpx.blood              Multi-format image export and native .vmpx v1 project container
+  vmpx.blood              Multi-format image export and native .vmpx project container
   theme.blood             WCAG 2.1 AA theme palettes, tool icons, and preference encoding
   studio_chrome.blood     Pro studio chrome primitives, persona icons, and spectrum bars
   main.blood              Native UI shell, canvas overlays, dialogs, and host I/O
@@ -140,7 +140,7 @@ Vampix is under active development toward full professional photo editing and di
 
 ### Non-Destructive Adjustments, Blend Modes & Live Filters
 - **Full Blend Mode Suite:** Multiply, Screen, Overlay, Soft Light, Hard Light, Color Dodge, Color Burn, Difference, Exclusion, Hue, Saturation, Color, Luminosity, and more.
-- **Layer Masks, Clipping Masks, Groups & Layer Effects:** Drop Shadow, Outer/Inner Glow, Bevel/Emboss, Outline, and Gradient/Color Overlays.
+- **Layer Masks, Clipping Masks & Layer Effects:** Drop Shadow, Outer/Inner Glow, Bevel/Emboss, Outline, and Gradient/Color Overlays.
 - **Non-Destructive Adjustment Layers:** Levels, Curves, Exposure, Shadows/Highlights, Brightness/Contrast, HSL, Vibrance, White Balance, Channel Mixer, Black & White, Recolor, and 3D LUTs.
 - **Live Non-Destructive Filters:** Gaussian/Box/Motion/Radial/Lens Blur, Unsharp Mask, High Pass, Clarity, Denoise, Add Noise, Halftone, Vignette, and Mesh Warp / Perspective Deformation.
 

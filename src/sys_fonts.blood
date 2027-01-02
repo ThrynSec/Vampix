@@ -1,0 +1,629 @@
+/// Pure-Blood System Font Discovery & TrueType (.ttf) Outline Rasterizer.
+///
+/// Scans installed OS fonts (Windows `C:/Windows/Fonts` + user fonts, Linux `/usr/share/fonts` + `~/.local/share/fonts`),
+/// reads real human-readable names from the TrueType `name` table, and rasterizes TrueType `glyf` outlines
+/// (simple & composite glyphs, quadratic Bezier curves with implicit midpoints) with 2x2 antialiased scanline fill.
+namespace vampix
+
+@derive(Show)
+pub struct SystemFontEntry {
+    name: str,
+    path: str,
+}
+
+@derive(Show)
+pub struct TtfFont {
+    name: str,
+    data: Vec<u8>,
+    units_per_em: u32,
+    ascent: i32,
+    descent: i32,
+    num_glyphs: u32,
+    num_hmetrics: u32,
+    loca_long: bool,
+    cmap_off: u64,
+    loca_off: u64,
+    glyf_off: u64,
+    hmtx_off: u64,
+}
+
+priv fn be_u16(b: [u8], off: u64) -> u32 {
+    if off + 2u64 > b.len() { return 0u32 }
+    (b[off].to_u32() << 8u32) | b[off + 1u64].to_u32()
+}
+
+priv fn be_i16(b: [u8], off: u64) -> i32 {
+    let v: u32 = be_u16(b, off)
+    if v >= 32768u32 { v.to_i64().to_i32() - 65536i32 } else { v.to_i64().to_i32() }
+}
+
+priv fn be_u32(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len() { return 0u32 }
+    (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+priv fn tag_eq(b: [u8], off: u64, a: u8, c: u8, d: u8, e: u8) -> bool {
+    off + 4u64 <= b.len() && b[off] == a && b[off + 1u64] == c && b[off + 2u64] == d && b[off + 3u64] == e
+}
+
+priv fn find_sfnt_table(b: [u8], a: u8, c: u8, d: u8, e: u8) -> u64 {
+    if b.len() < 12u64 { return 0u64 }
+    let ntables: u64 = be_u16(b, 4u64).to_u64()
+    if ntables > 128u64 { return 0u64 }
+    for i in 0u64..ntables {
+        let rec: u64 = 12u64 + i * 16u64
+        if rec + 16u64 > b.len() { break }
+        if tag_eq(b, rec, a, c, d, e) {
+            return be_u32(b, rec + 8u64).to_u64()
+        }
+    }
+    0u64
+}
+
+/// Reads the human-readable font name (Name ID 4 Full Name or Name ID 1 Family) from a TrueType `name` table.
+pub fn parse_ttf_display_name(b: [u8]) -> Option<str> {
+    let noff: u64 = find_sfnt_table(b, 'n', 'a', 'm', 'e')
+    if noff == 0u64 || noff + 6u64 > b.len() { return .None }
+    let count: u64 = be_u16(b, noff + 2u64).to_u64()
+    let str_base: u64 = noff + be_u16(b, noff + 4u64).to_u64()
+    let best_id: u32 = 0u32
+    let best_str: str = ""
+    for i in 0u64..count {
+        let rec: u64 = noff + 6u64 + i * 12u64
+        if rec + 12u64 > b.len() { break }
+        let plat: u32 = be_u16(b, rec)
+        let name_id: u32 = be_u16(b, rec + 6u64)
+        if name_id != 4u32 && name_id != 1u32 { continue }
+        let slen: u64 = be_u16(b, rec + 8u64).to_u64()
+        let soff: u64 = str_base + be_u16(b, rec + 10u64).to_u64()
+        if slen == 0u64 || soff + slen > b.len() { continue }
+        let buf: Vec<u8> = []
+        if plat == 3u32 || plat == 0u32 {
+            // UTF-16BE -> ASCII/UTF-8
+            let k: u64 = 0u64
+            while k + 1u64 < slen {
+                let hi: u8 = b[soff + k]
+                let lo: u8 = b[soff + k + 1u64]
+                if hi == 0u8 && lo >= 32u8 && lo <= 126u8 {
+                    buf.push(lo)
+                }
+                k += 2u64
+            }
+        } else if plat == 1u32 {
+            for k in 0u64..slen {
+                let ch: u8 = b[soff + k]
+                if ch >= 32u8 && ch <= 126u8 { buf.push(ch) }
+            }
+        }
+        if buf.len() > 0u64 {
+            if (try std.text.from_utf8(buf)) is .Ok(s) {
+                let trimmed: str = s.trim()
+                if trimmed != "" && (best_id == 0u32 || (name_id == 4u32 && best_id != 4u32)) {
+                    best_id = name_id
+                    best_str = trimmed
+                }
+            }
+        }
+    }
+    if best_str != "" { .Some(best_str) } else { .None }
+}
+
+/// Parses a `.ttf` font file into a `TtfFont` ready for glyph lookup and rasterization.
+pub fn parse_ttf_font(name: str, move data: Vec<u8>) -> Option<TtfFont> {
+    let b = data.view_of()
+    if b.len() < 64u64 { return .None }
+    let head_off: u64 = find_sfnt_table(b, 'h', 'e', 'a', 'd')
+    let hhea_off: u64 = find_sfnt_table(b, 'h', 'h', 'e', 'a')
+    let maxp_off: u64 = find_sfnt_table(b, 'm', 'a', 'x', 'p')
+    let cmap_off: u64 = find_sfnt_table(b, 'c', 'm', 'a', 'p')
+    let loca_off: u64 = find_sfnt_table(b, 'l', 'o', 'c', 'a')
+    let glyf_off: u64 = find_sfnt_table(b, 'g', 'l', 'y', 'f')
+    let hmtx_off: u64 = find_sfnt_table(b, 'h', 'm', 't', 'x')
+    if head_off == 0u64 || hhea_off == 0u64 || maxp_off == 0u64 || cmap_off == 0u64 || loca_off == 0u64 || glyf_off == 0u64 {
+        return .None
+    }
+    let upm: u32 = be_u16(b, head_off + 18u64)
+    if upm == 0u32 { return .None }
+    let loca_fmt: i32 = be_i16(b, head_off + 50u64)
+    let asc: i32 = be_i16(b, hhea_off + 4u64)
+    let desc: i32 = be_i16(b, hhea_off + 6u64)
+    let num_hm: u32 = be_u16(b, hhea_off + 34u64)
+    let num_g: u32 = be_u16(b, maxp_off + 4u64)
+    let display: str = match parse_ttf_display_name(b) {
+        .Some(dn) => dn,
+        .None => name.clone(),
+    }
+    .Some(TtfFont {
+        name: display,
+        data,
+        units_per_em: upm,
+        ascent: if asc <= 0i32 { (upm * 4u32 / 5u32).to_i64().to_i32() } else { asc },
+        descent: desc,
+        num_glyphs: num_g,
+        num_hmetrics: num_hm,
+        loca_long: loca_fmt != 0i32,
+        cmap_off,
+        loca_off,
+        glyf_off,
+        hmtx_off,
+    })
+}
+
+/// Maps a Unicode codepoint to a TrueType glyph index via `cmap` (Format 4 BMP or Format 12 full Unicode).
+pub fn ttf_glyph_index(font: TtfFont, cp: u32) -> u32 {
+    let b = font.data.view_of()
+    let coff: u64 = font.cmap_off
+    if coff == 0u64 || coff + 4u64 > b.len() { return 0u32 }
+    let nsub: u64 = be_u16(b, coff + 2u64).to_u64()
+    let fmt4_off: u64 = 0u64
+    let fmt12_off: u64 = 0u64
+    for i in 0u64..nsub {
+        let rec: u64 = coff + 4u64 + i * 8u64
+        if rec + 8u64 > b.len() { break }
+        let sub: u64 = coff + be_u32(b, rec + 4u64).to_u64()
+        if sub + 4u64 > b.len() { continue }
+        let fmt: u32 = be_u16(b, sub)
+        if fmt == 12u32 && fmt12_off == 0u64 { fmt12_off = sub }
+        else if fmt == 4u32 && fmt4_off == 0u64 { fmt4_off = sub }
+    }
+    if fmt12_off > 0u64 && fmt12_off + 16u64 <= b.len() {
+        let ngroups: u64 = be_u32(b, fmt12_off + 12u64).to_u64()
+        for g in 0u64..ngroups {
+            let go: u64 = fmt12_off + 16u64 + g * 12u64
+            if go + 12u64 > b.len() { break }
+            let start_c: u32 = be_u32(b, go)
+            let end_c: u32 = be_u32(b, go + 4u64)
+            if cp >= start_c && cp <= end_c {
+                return be_u32(b, go + 8u64) + (cp - start_c)
+            }
+        }
+    }
+    if fmt4_off > 0u64 && cp <= 65535u32 && fmt4_off + 14u64 <= b.len() {
+        let seg_x2: u64 = be_u16(b, fmt4_off + 6u64).to_u64()
+        let seg_cnt: u64 = seg_x2 / 2u64
+        let end_base: u64 = fmt4_off + 14u64
+        let start_base: u64 = end_base + seg_x2 + 2u64
+        let delta_base: u64 = start_base + seg_x2
+        let range_base: u64 = delta_base + seg_x2
+        for s in 0u64..seg_cnt {
+            let ec: u32 = be_u16(b, end_base + s * 2u64)
+            if cp > ec { continue }
+            let sc: u32 = be_u16(b, start_base + s * 2u64)
+            if cp < sc { return 0u32 }
+            let roff_pos: u64 = range_base + s * 2u64
+            let roff: u32 = be_u16(b, roff_pos)
+            let delta: i32 = be_i16(b, delta_base + s * 2u64)
+            if roff == 0u32 {
+                return ((cp.to_i64() + delta.to_i64()) & 65535i64).to_u32()
+            } else {
+                let gpos: u64 = roff_pos + roff.to_u64() + (cp - sc).to_u64() * 2u64
+                let gid: u32 = be_u16(b, gpos)
+                if gid == 0u32 { return 0u32 }
+                return ((gid.to_i64() + delta.to_i64()) & 65535i64).to_u32()
+            }
+        }
+    }
+    0u32
+}
+
+/// Returns horizontal advance width (in font units) for glyph `gid`.
+pub fn ttf_glyph_advance(font: TtfFont, gid: u32) -> u32 {
+    if font.hmtx_off == 0u64 || font.num_hmetrics == 0u32 { return font.units_per_em / 2u32 }
+    let b = font.data.view_of()
+    let idx: u64 = if gid < font.num_hmetrics { gid.to_u64() } else { (font.num_hmetrics - 1u32).to_u64() }
+    be_u16(b, font.hmtx_off + idx * 4u64)
+}
+
+@derive(Copy)
+priv struct TtfEdge {
+    y0: f32,
+    y1: f32,
+    x0: f32,
+    inv_slope: f32,
+    dir: i32,
+}
+
+priv fn add_ttf_seg(mut edges: Vec<TtfEdge>, ax: f32, ay: f32, bx: f32, by: f32) {
+    let dy: f32 = by - ay
+    if dy > -0.001f32 && dy < 0.001f32 { return }
+    if ay < by {
+        edges.push(TtfEdge { y0: ay, y1: by, x0: ax, inv_slope: (bx - ax) / dy, dir: 1i32 })
+    } else {
+        edges.push(TtfEdge { y0: by, y1: ay, x0: bx, inv_slope: (ax - bx) / (-dy), dir: -1i32 })
+    }
+}
+
+priv fn add_ttf_quad(mut edges: Vec<TtfEdge>, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    let steps: u32 = 6u32
+    let px: f32 = x0; let py: f32 = y0
+    for s in 1u32..=steps {
+        let t: f32 = s.to_f32() / steps.to_f32()
+        let u: f32 = 1.0f32 - t
+        let nx: f32 = u * u * x0 + 2.0f32 * u * t * cx + t * t * x1
+        let ny: f32 = u * u * y0 + 2.0f32 * u * t * cy + t * t * y1
+        add_ttf_seg(mut edges, px, py, nx, ny)
+        px = nx; py = ny
+    }
+}
+
+priv fn extract_glyph_edges(
+    font: TtfFont,
+    gid: u32,
+    scale_x: f32,
+    scale_y: f32,
+    slant: f32,
+    ox: f32,
+    oy: f32,
+    depth: u32,
+    mut edges: Vec<TtfEdge>,
+) {
+    if depth > 4u32 || gid >= font.num_glyphs { return }
+    let b = font.data.view_of()
+    let (g_start, g_end) = if font.loca_long {
+        (be_u32(b, font.loca_off + gid.to_u64() * 4u64).to_u64(), be_u32(b, font.loca_off + (gid + 1u32).to_u64() * 4u64).to_u64())
+    } else {
+        (be_u16(b, font.loca_off + gid.to_u64() * 2u64).to_u64() * 2u64, be_u16(b, font.loca_off + (gid + 1u32).to_u64() * 2u64).to_u64() * 2u64)
+    }
+    if g_end <= g_start { return }
+    let goff: u64 = font.glyf_off + g_start
+    if goff + 10u64 > b.len() { return }
+    let ncontours: i32 = be_i16(b, goff)
+
+    if ncontours < 0i32 {
+        // Composite glyph (accented characters like é, è, à, ç, etc.)
+        let pos: u64 = goff + 10u64
+        let guard: u32 = 0u32
+        while guard < 16u32 && pos + 4u64 <= b.len() {
+            let flags: u32 = be_u16(b, pos)
+            let sub_gid: u32 = be_u16(b, pos + 2u64)
+            pos += 4u64
+            let dx_u: i32 = 0i32
+            let dy_u: i32 = 0i32
+            if (flags & 1u32) != 0u32 {
+                dx_u = be_i16(b, pos); dy_u = be_i16(b, pos + 2u64); pos += 4u64
+            } else {
+                let b0: u32 = b[pos].to_u32(); let b1: u32 = b[pos + 1u64].to_u32()
+                dx_u = if b0 >= 128u32 { b0.to_i64().to_i32() - 256i32 } else { b0.to_i64().to_i32() }
+                dy_u = if b1 >= 128u32 { b1.to_i64().to_i32() - 256i32 } else { b1.to_i64().to_i32() }
+                pos += 2u64
+            }
+            if (flags & 8u32) != 0u32 { pos += 2u64 }
+            else if (flags & 64u32) != 0u32 { pos += 4u64 }
+            else if (flags & 128u32) != 0u32 { pos += 8u64 }
+            let sub_ox: f32 = if (flags & 2u32) != 0u32 { ox + dx_u.to_f32() * scale_x } else { ox }
+            let sub_oy: f32 = if (flags & 2u32) != 0u32 { oy - dy_u.to_f32() * scale_y } else { oy }
+            extract_glyph_edges(font, sub_gid, scale_x, scale_y, slant, sub_ox, sub_oy, depth + 1u32, mut edges)
+            if (flags & 32u32) == 0u32 { break }
+            guard += 1u32
+        }
+        return
+    }
+    if ncontours == 0i32 { return }
+
+    let nc: u64 = ncontours.to_u64()
+    if goff + 10u64 + nc * 2u64 + 2u64 > b.len() { return }
+    let ends: Vec<u64> = Vec.with_capacity(nc)
+    for c in 0u64..nc {
+        ends.push(be_u16(b, goff + 10u64 + c * 2u64).to_u64())
+    }
+    let npts: u64 = ends[nc - 1u64] + 1u64
+    if npts == 0u64 || npts > 2048u64 { return }
+    let ins_len: u64 = be_u16(b, goff + 10u64 + nc * 2u64).to_u64()
+    let pos: u64 = goff + 12u64 + nc * 2u64 + ins_len
+
+    // Decode flags
+    let flags: Vec<u8> = Vec.with_capacity_u8(npts)
+    while flags.len() < npts && pos < b.len() {
+        let fl: u8 = b[pos]; pos += 1u64
+        flags.push(fl)
+        if (fl & 8u8) != 0u8 && pos < b.len() {
+            let rep: u64 = b[pos].to_u64(); pos += 1u64
+            for _ in 0u64..rep {
+                if flags.len() < npts { flags.push(fl) }
+            }
+        }
+    }
+    if flags.len() < npts { return }
+
+    // Decode delta X
+    let px: Vec<f32> = Vec.with_capacity(npts)
+    let cur_x: i32 = 0i32
+    for i in 0u64..npts {
+        let fl: u8 = flags[i]
+        if (fl & 2u8) != 0u8 {
+            if pos >= b.len() { return }
+            let dx: i32 = b[pos].to_u32().to_i64().to_i32(); pos += 1u64
+            cur_x += if (fl & 16u8) != 0u8 { dx } else { -dx }
+        } else if (fl & 16u8) == 0u8 {
+            if pos + 2u64 > b.len() { return }
+            cur_x += be_i16(b, pos); pos += 2u64
+        }
+        px.push(cur_x.to_f32())
+    }
+
+    // Decode delta Y & transform to screen coordinates (Y down)
+    let py: Vec<f32> = Vec.with_capacity(npts)
+    let cur_y: i32 = 0i32
+    for i in 0u64..npts {
+        let fl: u8 = flags[i]
+        if (fl & 4u8) != 0u8 {
+            if pos >= b.len() { return }
+            let dy: i32 = b[pos].to_u32().to_i64().to_i32(); pos += 1u64
+            cur_y += if (fl & 32u8) != 0u8 { dy } else { -dy }
+        } else if (fl & 32u8) == 0u8 {
+            if pos + 2u64 > b.len() { return }
+            cur_y += be_i16(b, pos); pos += 2u64
+        }
+        let fy: f32 = cur_y.to_f32()
+        px[i] = ox + px[i] * scale_x + fy * scale_y * slant
+        py.push(oy - fy * scale_y)
+    }
+
+    // Emit quadratic Bezier / line segments per contour
+    let start: u64 = 0u64
+    for c in 0u64..nc {
+        let end_i: u64 = ends[c]
+        let cnt: u64 = end_i - start + 1u64
+        if cnt < 2u64 { start = end_i + 1u64; continue }
+        let sx: f32 = 0.0f32; let sy: f32 = 0.0f32
+        let first_on: bool = (flags[start] & 1u8) != 0u8
+        let last_on: bool = (flags[end_i] & 1u8) != 0u8
+        let idx0: u64 = 0u64
+        if first_on {
+            sx = px[start]; sy = py[start]; idx0 = 1u64
+        } else if last_on {
+            sx = px[end_i]; sy = py[end_i]; idx0 = 0u64
+        } else {
+            sx = (px[start] + px[end_i]) * 0.5f32
+            sy = (py[start] + py[end_i]) * 0.5f32
+            idx0 = 0u64
+        }
+        let cur_px: f32 = sx; let cur_py: f32 = sy
+        let k: u64 = idx0
+        while k < cnt {
+            let pi: u64 = start + k
+            let on: bool = (flags[pi] & 1u8) != 0u8
+            if on {
+                add_ttf_seg(mut edges, cur_px, cur_py, px[pi], py[pi])
+                cur_px = px[pi]; cur_py = py[pi]
+                k += 1u64
+            } else {
+                let cx_q: f32 = px[pi]; let cy_q: f32 = py[pi]
+                if k + 1u64 < cnt {
+                    let ni: u64 = start + k + 1u64
+                    if (flags[ni] & 1u8) != 0u8 {
+                        add_ttf_quad(mut edges, cur_px, cur_py, cx_q, cy_q, px[ni], py[ni])
+                        cur_px = px[ni]; cur_py = py[ni]
+                        k += 2u64
+                    } else {
+                        let mx: f32 = (cx_q + px[ni]) * 0.5f32
+                        let my: f32 = (cy_q + py[ni]) * 0.5f32
+                        add_ttf_quad(mut edges, cur_px, cur_py, cx_q, cy_q, mx, my)
+                        cur_px = mx; cur_py = my
+                        k += 1u64
+                    }
+                } else {
+                    add_ttf_quad(mut edges, cur_px, cur_py, cx_q, cy_q, sx, sy)
+                    cur_px = sx; cur_py = sy
+                    k += 1u64
+                }
+            }
+        }
+        if cur_px != sx || cur_py != sy {
+            add_ttf_seg(mut edges, cur_px, cur_py, sx, sy)
+        }
+        start = end_i + 1u64
+    }
+}
+
+/// Rasterizes a single Unicode codepoint from `font` directly into `pixels` (RGBA8) at baseline `(base_x, base_y)`
+/// with 2x2 antialiased scanline non-zero winding fill. Returns horizontal advance in pixels.
+pub fn rasterize_ttf_glyph(
+    font: TtfFont,
+    cp: u32,
+    font_size: f32,
+    width_scale: f32,
+    slant: f32,
+    bold: bool,
+    base_x: f32,
+    base_y: f32,
+    mut pixels: [u8],
+    img_w: u32,
+    img_h: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) -> f32 {
+    let gid: u32 = ttf_glyph_index(font, cp)
+    let scale_y: f32 = font_size / font.units_per_em.to_f32()
+    let scale_x: f32 = scale_y * width_scale
+    let adv: f32 = ttf_glyph_advance(font, gid).to_f32() * scale_x
+    if cp == 32u32 || gid == 0u32 { return adv }
+
+    let edges: Vec<TtfEdge> = []
+    extract_glyph_edges(font, gid, scale_x, scale_y, slant, base_x, base_y, 0u32, mut edges)
+    if edges.len() == 0u64 { return adv }
+
+    // Bounding box of edges
+    let min_x: f32 = 1.0e9f32; let max_x: f32 = -1.0e9f32
+    let min_y: f32 = 1.0e9f32; let max_y: f32 = -1.0e9f32
+    for i in 0u64..edges.len() {
+        let e = edges[i]
+        let ex1: f32 = e.x0 + (e.y1 - e.y0) * e.inv_slope
+        if e.x0 < min_x { min_x = e.x0 }; if e.x0 > max_x { max_x = e.x0 }
+        if ex1 < min_x { min_x = ex1 }; if ex1 > max_x { max_x = ex1 }
+        if e.y0 < min_y { min_y = e.y0 }; if e.y1 > max_y { max_y = e.y1 }
+    }
+    let bold_pad: i64 = if bold { 1i64 } else { 0i64 }
+    let x0: i64 = max_i64(0i64, min_x.to_i64() - 1i64)
+    let y0: i64 = max_i64(0i64, min_y.to_i64() - 1i64)
+    let x1: i64 = min_i64(img_w.to_i64() - 1i64, max_x.to_i64() + 1i64 + bold_pad)
+    let y1: i64 = min_i64(img_h.to_i64() - 1i64, max_y.to_i64() + 1i64)
+    if x0 > x1 || y0 > y1 { return adv }
+
+    let sub_offs: [f32; 2] = [0.25f32, 0.75f32]
+    let cross_x: [f32; 64] = [0.0f32; 64]
+    let cross_d: [i32; 64] = [0i32; 64]
+
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let hits: u32 = 0u32
+            for sy in 0u64..2u64 {
+                let sample_y: f32 = py.to_f32() + sub_offs[sy]
+                let nc: u64 = 0u64
+                for ei in 0u64..edges.len() {
+                    let e = edges[ei]
+                    if sample_y >= e.y0 && sample_y < e.y1 && nc < 64u64 {
+                        cross_x[nc] = e.x0 + (sample_y - e.y0) * e.inv_slope
+                        cross_d[nc] = e.dir
+                        nc += 1u64
+                    }
+                }
+                for sx in 0u64..2u64 {
+                    let sample_x: f32 = px.to_f32() + sub_offs[sx]
+                    let wind: i32 = 0i32
+                    for ci in 0u64..nc {
+                        if cross_x[ci] <= sample_x { wind += cross_d[ci] }
+                    }
+                    if wind != 0i32 {
+                        hits += 1u32
+                    } else if bold {
+                        let wind_b: i32 = 0i32
+                        let bx_s: f32 = sample_x - 1.0f32
+                        for ci in 0u64..nc {
+                            if cross_x[ci] <= bx_s { wind_b += cross_d[ci] }
+                        }
+                        if wind_b != 0i32 { hits += 1u32 }
+                    }
+                }
+            }
+            if hits > 0u32 {
+                let cov_a: u32 = (a.to_u32() * hits + 2u32) / 4u32
+                let off: u64 = (py.to_u64() * img_w.to_u64() + px.to_u64()) * 4u64
+                let dst_a: u32 = pixels[off + 3u64].to_u32()
+                let inv: u32 = 255u32 - cov_a
+                let drem: u32 = (dst_a * inv + 127u32) / 255u32
+                let oa: u32 = cov_a + drem
+                if oa > 0u32 {
+                    pixels[off] = ((r.to_u32() * cov_a + pixels[off].to_u32() * drem) / oa).to_u8()
+                    pixels[off + 1u64] = ((g.to_u32() * cov_a + pixels[off + 1u64].to_u32() * drem) / oa).to_u8()
+                    pixels[off + 2u64] = ((b.to_u32() * cov_a + pixels[off + 2u64].to_u32() * drem) / oa).to_u8()
+                    pixels[off + 3u64] = if oa > 255u32 { 255u8 } else { oa.to_u8() }
+                }
+            }
+        }
+    }
+    adv
+}
+
+priv fn stem_of_font_file(filename: str) -> str {
+    let b = std.bytes.of_str(filename)
+    let end: u64 = b.len()
+    if end > 4u64 { end -= 4u64 }
+    let out: Vec<u8> = Vec.with_capacity_u8(end)
+    for i in 0u64..end {
+        let ch: u8 = b[i]
+        out.push(if ch == '_' || ch == '-' { ' ' } else { ch })
+    }
+    match try std.text.from_utf8(out) {
+        .Ok(s) => s,
+        .Err(_) => filename.clone(),
+    }
+}
+
+priv fn is_ttf_filename(name: str) -> bool {
+    name.ends_with(".ttf") || name.ends_with(".TTF")
+}
+
+priv fn scan_font_dir(dir: str, depth: u32, mut out: Vec<SystemFontEntry>) needs { std.sys.Fs } {
+    if out.len() >= 300u64 { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => { return } }
+    for i in 0u64..entries.len() {
+        if out.len() >= 300u64 { break }
+        let ename: str = entries[i].name.clone()
+        let full: str = "${dir}/${ename}"
+        if entries[i].kind == .Dir && depth < 1u32 {
+            scan_font_dir(full, depth + 1u32, mut out)
+        } else if entries[i].kind == .File && is_ttf_filename(ename) {
+            let display: str = stem_of_font_file(ename)
+            // Read only header/name table cleanly if small, or fast read for accurate display name
+            if (try std.sys.Fs.read(full)) is .Ok(raw) {
+                if parse_ttf_display_name(raw.view_of()) is .Some(dn) {
+                    display = dn
+                }
+            }
+            out.push(SystemFontEntry { name: display, path: full })
+        }
+    }
+}
+
+priv fn str_less_ci(a: str, b: str) -> bool {
+    let ba = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let n: u64 = if ba.len() < bb.len() { ba.len() } else { bb.len() }
+    for i in 0u64..n {
+        let ca: u8 = if ba[i] >= 'A' && ba[i] <= 'Z' { ba[i] + 32u8 } else { ba[i] }
+        let cb: u8 = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32u8 } else { bb[i] }
+        if ca != cb { return ca < cb }
+    }
+    ba.len() < bb.len()
+}
+
+/// Case-insensitive substring match for filtering the System Font Picker.
+pub fn str_contains_ci(haystack: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 { return true }
+    if nb.len() > hb.len() { return false }
+    let limit: u64 = hb.len() - nb.len() + 1u64
+    for i in 0u64..limit {
+        let matched: bool = for j in 0u64..nb.len() {
+            let hc: u8 = if hb[i + j] >= 'A' && hb[i + j] <= 'Z' { hb[i + j] + 32u8 } else { hb[i + j] }
+            let nc: u8 = if nb[j] >= 'A' && nb[j] <= 'Z' { nb[j] + 32u8 } else { nb[j] }
+            if hc != nc { break false }
+        } else {
+            true
+        }
+        if matched { return true }
+    }
+    false
+}
+
+/// Discovers installed TrueType fonts on Windows and Linux, sorted alphabetically and deduplicated by name.
+pub fn discover_system_fonts() -> Vec<SystemFontEntry> needs { std.sys.Fs } {
+    let raw: Vec<SystemFontEntry> = []
+    let dirs: [str; 6] = [
+        "C:/Windows/Fonts",
+        "/usr/share/fonts",
+        "/usr/share/fonts/truetype",
+        "/usr/share/fonts/TTF",
+        "/usr/local/share/fonts",
+        "/System/Library/Fonts",
+    ]
+    for d in dirs {
+        scan_font_dir(d, 0u32, mut raw)
+    }
+    // Insertion sort alphabetically (case-insensitive)
+    for i in 1u64..raw.len() {
+        let cur_n: str = raw[i].name.clone()
+        let cur_p: str = raw[i].path.clone()
+        let j: u64 = i
+        while j > 0u64 && str_less_ci(cur_n, raw[j - 1u64].name) {
+            raw[j] = SystemFontEntry { name: raw[j - 1u64].name.clone(), path: raw[j - 1u64].path.clone() }
+            j -= 1u64
+        }
+        raw[j] = SystemFontEntry { name: cur_n, path: cur_p }
+    }
+    // Deduplicate by display name
+    let dedup: Vec<SystemFontEntry> = []
+    for i in 0u64..raw.len() {
+        if dedup.len() == 0u64 || dedup[dedup.len() - 1u64].name != raw[i].name {
+            dedup.push(SystemFontEntry { name: raw[i].name.clone(), path: raw[i].path.clone() })
+        }
+    }
+    dedup
+}

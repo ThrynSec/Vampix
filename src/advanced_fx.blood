@@ -1,0 +1,356 @@
+/// Milestone 15: Bloodshot-Powered Advanced Features
+/// - "Check Animation" Automated Visual QA (stray pixels, hidden frames, unclosed ink gaps)
+/// - Hybrid 2.5D Parallax Camera Moves with Depth-of-Field Blur
+/// - 3D Surface Deformation (Cylinder, Sphere, Cloth Wave, Perspective Tilt) with Lambertian lighting
+/// - Self-Contained Lossless "Living Artwork" Interactive HTML5/Canvas Player Export
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum Deform3DMode {
+    Cylinder,
+    Sphere,
+    ClothWave,
+    PerspectiveTilt,
+}
+
+pub fn deform_3d_name(m: Deform3DMode) -> str {
+    match m {
+        .Cylinder => "Cylinder Wrap",
+        .Sphere => "Sphere Projection",
+        .ClothWave => "3D Cloth Folds",
+        .PerspectiveTilt => "3D Perspective Plane",
+    }
+}
+
+@derive(Show)
+pub struct AnimQaReport {
+    frames_scanned: u64,
+    stray_pixels: u64,
+    hidden_frames: u64,
+    open_gaps: u64,
+    summary: str,
+}
+
+/// Scans every animation frame deterministically on CPU for:
+/// 1) Stray isolated opaque pixels (surrounded by 8 transparent neighbors)
+/// 2) Frames where all layers are hidden or zero-opacity
+/// 3) Potential unclosed 1-2px ink boundary gaps (thin dark endpoints).
+pub fn check_animation_qa(frames: [AnimFrame], w: u32, h: u32) -> AnimQaReport {
+    let stray: u64 = 0u64
+    let hidden: u64 = 0u64
+    let gaps: u64 = 0u64
+    let w64: u64 = w.to_u64()
+    let h64: u64 = h.to_u64()
+
+    for fi in 0u64..frames.len() {
+        let f = frames[fi]
+        let any_vis: bool = for li in 0u64..f.layers.len() {
+            if f.layers[li].visible && f.layers[li].opacity > 0u8 { break true }
+        } else { false }
+        if !any_vis {
+            hidden += 1u64
+            continue
+        }
+        let fdoc = Document {
+            width: w,
+            height: h,
+            dpi: DEFAULT_DPI,
+            layers: AnimFrame.clone_frame(f).layers,
+            active_layer: f.active_layer,
+            profile: ProfileInfo { status: .Assumed, name: "sRGB", source: "qa" },
+            dirty: false,
+            source_path: "",
+        }
+        let rgba: Vec<u8> = Document.to_rgba(fdoc)
+        if w64 >= 3u64 && h64 >= 3u64 {
+            for y in 1u64..(h64 - 1u64) {
+                for x in 1u64..(w64 - 1u64) {
+                    let off: u64 = (y * w64 + x) * 4u64
+                    if rgba[off + 3u64] < 128u8 { continue }
+                    let n_opaque: u32 = 0u32
+                    for dy in 0u64..3u64 {
+                        for dx in 0u64..3u64 {
+                            if dx == 1u64 && dy == 1u64 { continue }
+                            let noff: u64 = ((y + dy - 1u64) * w64 + (x + dx - 1u64)) * 4u64
+                            if rgba[noff + 3u64] >= 64u8 { n_opaque += 1u32 }
+                        }
+                    }
+                    if n_opaque == 0u32 {
+                        stray += 1u64
+                    } else if n_opaque == 1u32 {
+                        let lum: u32 = (rgba[off].to_u32() + rgba[off + 1u64].to_u32() + rgba[off + 2u64].to_u32()) / 3u32
+                        if lum < 96u32 { gaps += 1u64 }
+                    }
+                }
+            }
+        }
+    }
+
+    let summary: str = "QA (${frames.len()}f): ${stray} stray px, ${hidden} hidden frames, ${gaps} open ink tips"
+    AnimQaReport {
+        frames_scanned: frames.len(),
+        stray_pixels: stray,
+        hidden_frames: hidden,
+        open_gaps: gaps,
+        summary,
+    }
+}
+
+/// Hybrid 2.5D Camera Render: places each visible layer at progressive Z depths (background -> foreground),
+/// applies true perspective parallax pan/zoom, and adds depth-of-field blur proportional to distance from focus plane.
+pub fn render_25d_camera_layer(
+    doc: Document,
+    pan_x: f32,
+    pan_y: f32,
+    cam_zoom: f32,
+    focus_depth: f32,
+    dof_strength: f32,
+) -> Layer {
+    let dw: u32 = doc.width
+    let dh: u32 = doc.height
+    let nlayers: u64 = doc.layers.len()
+    let proj_layers: Vec<Layer> = []
+    let cx: f32 = dw.to_f32() * 0.5f32
+    let cy: f32 = dh.to_f32() * 0.5f32
+    let cz: f32 = if cam_zoom < 0.25f32 { 0.25f32 } else if cam_zoom > 4.0f32 { 4.0f32 } else { cam_zoom }
+
+    for i in 0u64..nlayers {
+        let l = doc.layers[i]
+        if !l.visible || l.kind != .Pixel || l.opacity == 0u8 { continue }
+        // Depth z in [0.0 (far background) .. 1.0 (near foreground)]
+        let z: f32 = if nlayers <= 1u64 { 0.5f32 } else { i.to_f32() / (nlayers - 1u64).to_f32() }
+        let parallax: f32 = 0.45f32 + z * 1.10f32
+        let scale: f32 = cz * (0.90f32 + z * 0.20f32)
+        let shift_x: f32 = pan_x * parallax
+        let shift_y: f32 = pan_y * parallax
+
+        let out_px: Vec<u8> = Vec.filled(dw.to_u64() * dh.to_u64() * 4u64, 0u8)
+        let lw_f: f32 = l.width.to_f32()
+        let lh_f: f32 = l.height.to_f32()
+        let lox_f: f32 = l.offset_x.to_f32()
+        let loy_f: f32 = l.offset_y.to_f32()
+        for y in 0u32..dh {
+            let sy: f32 = ((y.to_f32() - cy - shift_y) / scale) + cy - loy_f
+            if sy < 0.0f32 || sy >= lh_f { continue }
+            let syi: u64 = sy.to_i64().to_u64()
+            let srow: u64 = syi * l.width.to_u64() * 4u64
+            let drow: u64 = y.to_u64() * dw.to_u64() * 4u64
+            for x in 0u32..dw {
+                let sx: f32 = ((x.to_f32() - cx - shift_x) / scale) + cx - lox_f
+                if sx < 0.0f32 || sx >= lw_f { continue }
+                let sxi: u64 = sx.to_i64().to_u64()
+                let so: u64 = srow + sxi * 4u64
+                if l.pixels[so + 3u64] == 0u8 { continue }
+                let doff: u64 = drow + x.to_u64() * 4u64
+                out_px[doff] = l.pixels[so]
+                out_px[doff + 1u64] = l.pixels[so + 1u64]
+                out_px[doff + 2u64] = l.pixels[so + 2u64]
+                out_px[doff + 3u64] = l.pixels[so + 3u64]
+            }
+        }
+        // Depth-of-field blur proportional to |z - focus_depth|
+        let dz: f32 = if z >= focus_depth { z - focus_depth } else { focus_depth - z }
+        let blur_r: u32 = (dz * dof_strength * 6.0f32).to_i64().to_u32()
+        if blur_r >= 1u32 {
+            let br_c: u32 = if blur_r > 8u32 { 8u32 } else { blur_r }
+            let os = out_px.slice_mut(0u64, out_px.len())
+            apply_separable_box_blur_rgba(mut os, dw, dh, br_c)
+        }
+        proj_layers.push(Layer {
+            name: l.name.clone(),
+            visible: true,
+            opacity: l.opacity,
+            blend_mode: l.blend_mode,
+            width: dw,
+            height: dh,
+            offset_x: 0i32,
+            offset_y: 0i32,
+            pixels: out_px,
+        })
+    }
+
+    let tmp = Document {
+        width: dw,
+        height: dh,
+        dpi: doc.dpi,
+        layers: proj_layers,
+        active_layer: 0u64,
+        profile: doc.profile.clone(),
+        dirty: true,
+        source_path: "",
+    }
+    Layer {
+        name: "2.5D Camera Render",
+        visible: true,
+        opacity: 255u8,
+        width: dw,
+        height: dh,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        pixels: Document.to_rgba(tmp),
+    }
+}
+
+/// Maps a 2D raster layer onto a 3D deformable surface (Cylinder, Sphere, Cloth Wave, Perspective Tilt)
+/// with surface-normal Lambertian directional shading.
+pub fn deform_layer_3d(orig: Layer, mode: Deform3DMode, strength: f32) -> Layer {
+    let w: u32 = orig.width
+    let h: u32 = orig.height
+    if w < 4u32 || h < 4u32 { return orig.clone() }
+    let out_px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let wf: f32 = w.to_f32()
+    let hf: f32 = h.to_f32()
+    let s_clamped: f32 = if strength < 0.05f32 { 0.05f32 } else if strength > 1.5f32 { 1.5f32 } else { strength }
+
+    for y in 0u32..h {
+        let ny: f32 = (y.to_f32() / hf) * 2.0f32 - 1.0f32
+        let drow: u64 = y.to_u64() * w.to_u64() * 4u64
+        for x in 0u32..w {
+            let nx: f32 = (x.to_f32() / wf) * 2.0f32 - 1.0f32
+            let u: f32 = x.to_f32() / wf
+            let v: f32 = y.to_f32() / hf
+            let shade: f32 = 1.0f32
+            let valid: bool = true
+
+            match mode {
+                .Cylinder => {
+                    let rx: f32 = nx * s_clamped
+                    if rx < -0.99f32 || rx > 0.99f32 {
+                        valid = false
+                    } else {
+                        let nz: f32 = std.f32.sqrt(1.0f32 - rx * rx)
+                        let angle: f32 = std.f32.atan2(rx, nz)
+                        u = 0.5f32 + angle / 3.1415926f32
+                        v = (v - 0.5f32) / (0.78f32 + 0.22f32 * nz) + 0.5f32
+                        shade = 0.45f32 + 0.55f32 * nz
+                    }
+                },
+                .Sphere => {
+                    let r2: f32 = (nx * nx + ny * ny) * (s_clamped * s_clamped)
+                    if r2 >= 0.995f32 {
+                        valid = false
+                    } else {
+                        let nz: f32 = std.f32.sqrt(1.0f32 - r2)
+                        let k: f32 = 1.0f32 / (0.55f32 + 0.45f32 * nz)
+                        u = 0.5f32 + nx * 0.5f32 * k
+                        v = 0.5f32 + ny * 0.5f32 * k
+                        shade = 0.35f32 + 0.65f32 * nz
+                    }
+                },
+                .ClothWave => {
+                    let wave: f32 = std.f32.sin(nx * 4.5f32 + ny * 1.8f32)
+                    let slope: f32 = std.f32.cos(nx * 4.5f32 + ny * 1.8f32)
+                    u = u + wave * 0.045f32 * s_clamped
+                    v = v + std.f32.cos(ny * 3.5f32) * 0.03f32 * s_clamped
+                    shade = 0.78f32 + 0.22f32 * slope
+                },
+                .PerspectiveTilt => {
+                    let depth: f32 = 1.0f32 + ny * 0.42f32 * s_clamped
+                    if depth <= 0.15f32 {
+                        valid = false
+                    } else {
+                        u = 0.5f32 + (nx * 0.5f32) / depth
+                        v = 0.5f32 + (ny * 0.5f32) / depth
+                        shade = 0.75f32 + 0.25f32 * (1.0f32 - (ny + 1.0f32) * 0.5f32)
+                    }
+                },
+            }
+
+            if !valid || u < 0.0f32 || u >= 1.0f32 || v < 0.0f32 || v >= 1.0f32 { continue }
+            let sx: u64 = (u * wf).to_i64().to_u64()
+            let sy: u64 = (v * hf).to_i64().to_u64()
+            let csx: u64 = if sx >= w.to_u64() { w.to_u64() - 1u64 } else { sx }
+            let csy: u64 = if sy >= h.to_u64() { h.to_u64() - 1u64 } else { sy }
+            let so: u64 = (csy * w.to_u64() + csx) * 4u64
+            let sa: u8 = orig.pixels[so + 3u64]
+            if sa == 0u8 { continue }
+            let doff: u64 = drow + x.to_u64() * 4u64
+            let rr: i64 = (orig.pixels[so].to_u64().to_f32() * shade + 0.5f32).to_i64()
+            let gg: i64 = (orig.pixels[so + 1u64].to_u64().to_f32() * shade + 0.5f32).to_i64()
+            let bb: i64 = (orig.pixels[so + 2u64].to_u64().to_f32() * shade + 0.5f32).to_i64()
+            out_px[doff] = if rr < 0i64 { 0u8 } else if rr > 255i64 { 255u8 } else { rr.to_u8() }
+            out_px[doff + 1u64] = if gg < 0i64 { 0u8 } else if gg > 255i64 { 255u8 } else { gg.to_u8() }
+            out_px[doff + 2u64] = if bb < 0i64 { 0u8 } else if bb > 255i64 { 255u8 } else { bb.to_u8() }
+            out_px[doff + 3u64] = sa
+        }
+    }
+
+    Layer {
+        name: "${orig.name} (${deform_3d_name(mode)})",
+        visible: orig.visible,
+        opacity: orig.opacity,
+        blend_mode: orig.blend_mode,
+        width: w,
+        height: h,
+        offset_x: orig.offset_x,
+        offset_y: orig.offset_y,
+        pixels: out_px,
+    }
+}
+
+priv fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    let sb: Vec<u8> = std.bytes.of_str(s)
+    for i in 0u64..sb.len() { out.push(sb[i]) }
+}
+
+priv fn base64_encode(data: [u8]) -> str {
+    let tbl: Vec<u8> = std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    let out: Vec<u8> = Vec.with_capacity_u8(((data.len() + 2u64) / 3u64) * 4u64)
+    let i: u64 = 0u64
+    while i < data.len() {
+        let b0: u32 = data[i].to_u32()
+        let has1: bool = i + 1u64 < data.len()
+        let has2: bool = i + 2u64 < data.len()
+        let b1: u32 = if has1 { data[i + 1u64].to_u32() } else { 0u32 }
+        let b2: u32 = if has2 { data[i + 2u64].to_u32() } else { 0u32 }
+        let n: u32 = (b0 << 16u32) | (b1 << 8u32) | b2
+        out.push(tbl[((n >> 18u32) & 63u32).to_u64()])
+        out.push(tbl[((n >> 12u32) & 63u32).to_u64()])
+        out.push(if has1 { tbl[((n >> 6u32) & 63u32).to_u64()] } else { '=' })
+        out.push(if has2 { tbl[(n & 63u32).to_u64()] } else { '=' })
+        i += 3u64
+    }
+    match try std.text.from_utf8(out) {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+/// Exports a self-contained, lossless "Living Artwork" interactive player (`.html`)
+/// embedding all animation frames as lossless PNGs with deterministic FPS playback and scrubbing.
+pub fn export_living_artwork_html(frames: [AnimFrame], doc: Document, fps: u32, title: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let safe_fps: u32 = if fps < 1u32 { 12u32 } else if fps > 60u32 { 60u32 } else { fps }
+    push_str_bytes(mut out, "<!doctype html><html><head><meta charset='utf-8'><title>${title}</title>")
+    push_str_bytes(mut out, "<style>body{margin:0;background:#141519;color:#f2f3f7;font-family:system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}canvas{max-width:92vw;max-height:80vh;border:1px solid #2b2d36;background:#222}button{background:#c81e35;color:#fff;border:0;padding:6px 14px;border-radius:4px;margin:10px 4px;cursor:pointer}</style></head><body>")
+    push_str_bytes(mut out, "<canvas id='c' width='${doc.width}' height='${doc.height}'></canvas><div><button id='p'>Pause</button><span id='i'>Frame 1</span></div><script>const fps=${safe_fps};const srcs=[")
+    let nf: u64 = frames.len()
+    if nf == 0u64 {
+        if encode_image_format(doc, .Png, 92u32) is .Ok(png) {
+            push_str_bytes(mut out, "'data:image/png;base64,")
+            push_str_bytes(mut out, base64_encode(png.view_of()))
+            push_str_bytes(mut out, "'")
+        }
+    } else {
+        for fi in 0u64..nf {
+            if fi > 0u64 { push_str_bytes(mut out, ",") }
+            let fdoc = Document {
+                width: doc.width,
+                height: doc.height,
+                dpi: doc.dpi,
+                layers: AnimFrame.clone_frame(frames[fi]).layers,
+                active_layer: frames[fi].active_layer,
+                profile: doc.profile.clone(),
+                dirty: false,
+                source_path: "",
+            }
+            if encode_image_format(fdoc, .Png, 92u32) is .Ok(png) {
+                push_str_bytes(mut out, "'data:image/png;base64,")
+                push_str_bytes(mut out, base64_encode(png.view_of()))
+                push_str_bytes(mut out, "'")
+            }
+        }
+    }
+    push_str_bytes(mut out, "];const imgs=srcs.map(s=>{const im=new Image();im.src=s;return im;});const ctx=document.getElementById('c').getContext('2d');let f=0,play=true;document.getElementById('p').onclick=()=>{play=!play;document.getElementById('p').textContent=play?'Pause':'Play';};setInterval(()=>{if(!imgs.length)return;if(imgs[f].complete){ctx.clearRect(0,0,${doc.width},${doc.height});ctx.drawImage(imgs[f],0,0);}document.getElementById('i').textContent='Frame '+(f+1)+'/'+imgs.length;if(play)f=(f+1)%imgs.length;},1000/fps);</script></body></html>")
+    out
+}

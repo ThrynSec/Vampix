@@ -5,10 +5,25 @@
 namespace vampix
 
 @derive(Eq, Show, Copy)
-pub enum Persona { Photo, Liquify, Develop, ToneMapping, Export }
+pub enum Persona { Photo, Liquify, Develop, ToneMapping, Comic, Animation, Export }
 
 @derive(Eq, Show, Copy)
-pub enum Tool { Move, Hand, Zoom, Brush, Eraser, Crop, Marquee, Lasso, SelectionBrush, FloodSelect, ColorPicker, FloodFill, Gradient, Text, Shape }
+pub enum Tool { Move, Hand, Zoom, Brush, Eraser, Crop, Marquee, Lasso, SelectionBrush, FloodSelect, ColorPicker, FloodFill, Gradient, Text, Shape, Pen, Smudge, BlurBrush, DodgeBurn, Clone, Healing, LassoFill, LassoEraser, CopyPen, FrameDivider }
+
+@derive(Eq, Show, Copy)
+pub enum DodgeBurnMode {
+    Dodge,
+    Burn,
+    Sponge,
+}
+
+pub fn dodge_burn_mode_name(m: DodgeBurnMode) -> str {
+    match m {
+        .Dodge => "Dodge",
+        .Burn => "Burn",
+        .Sponge => "Sponge",
+    }
+}
 
 @derive(Eq, Show, Copy)
 pub enum GradientKind {
@@ -126,7 +141,7 @@ pub enum EditError {
 pub enum ProfileStatus { Assumed, Embedded, Converted }
 
 @derive(Eq, Show, Copy)
-pub enum DialogKind { None, NewDocument, ResizeDocument, ResizeCanvas, ScaleLayer, ExportDocument, ConfirmDiscard, RefineSelection, Preferences }
+pub enum DialogKind { None, NewDocument, ResizeDocument, ResizeCanvas, ScaleLayer, ExportDocument, ConfirmDiscard, RefineSelection, Preferences, LayerFxDialog }
 
 @derive(Eq, Show, Copy)
 pub enum PaintMode { Draw, Erase }
@@ -184,6 +199,18 @@ pub struct Layer {
     offset_y: i32,
     pixels: Vec<u8>,
     text_frame: Option<TextFrame> = .None,
+    kind: LayerKind = .Pixel,
+    group_id: u64 = 0u64,
+    parent_group: u64 = 0u64,
+    collapsed: bool = false,
+    locked: bool = false,
+    blend_mode: BlendMode = .Normal,
+    mask: Option<Vec<u8>> = .None,
+    mask_enabled: bool = true,
+    clip_to_below: bool = false,
+    fx: LayerFx = LayerFx {},
+    adjustment: Option<AdjustmentParams> = .None,
+    live_filter: Option<FilterParams> = .None,
 }
 
 @derive(Show)
@@ -345,6 +372,7 @@ pub struct Model {
     text_cursor_y: i32,
     text_frame_preview: CropRect,
     has_text_frame_preview: bool,
+    editing_text: bool,
     basic_shape: BasicShape,
     shape_filled: bool,
     shape_stroke_w: u32,
@@ -370,6 +398,76 @@ pub struct Model {
     grad_end_x: i64,
     grad_end_y: i64,
     grad_preview: bool,
+    bit_depth: BitDepth,
+    symmetry: SymmetryMode,
+    stabilizer: StabilizerMode,
+    dodge_mode: DodgeBurnMode,
+    clone_src_x: i64,
+    clone_src_y: i64,
+    clone_has_src: bool,
+    smudge_r: u8,
+    smudge_g: u8,
+    smudge_b: u8,
+    smudge_a: u8,
+    smudge_has_sample: bool,
+    editing_mask: bool,
+    copied_layer: Option<Layer> = .None,
+    comic_panels: Vec<ComicPanel> = [],
+    comic_gutter: u32 = 14u32,
+    comic_border_w: u32 = 3u32,
+    comic_drag_preview: bool = false,
+    comic_drag_x1: i64 = 0i64,
+    comic_drag_y1: i64 = 0i64,
+    anim_open: bool = false,
+    anim_mode: AnimTimelineMode = .Keyframes,
+    anim_playing: bool = false,
+    anim_fps: u32 = 24u32,
+    anim_playhead_ms: u64 = 0u64,
+    anim_duration_ms: u64 = 4000u64,
+    anim_default_easing: AnimEasing = .EaseInOut,
+    anim_tracks: Vec<LayerAnimTrack> = [],
+    anim_onion_skin: bool = true,
+    anim_cur_frame: u64 = 0u64,
+    anim_frames: Vec<AnimFrame> = [],
+    timelapse_rec: bool = true,
+    timelapse_log: Vec<TimelapseStroke> = [],
+    last_qa_summary: str = "",
+    smart_shape: SmartShapeKind,
+    shape_points: u32,
+    pen_mode: PenMode,
+    pen_pts_x: Vec<i64>,
+    pen_pts_y: Vec<i64>,
+    pen_stroke_w: u32,
+    grid_mode: GridMode,
+    grid_spacing: u32,
+    snap_to_grid: bool,
+    liquify_brush: LiquifyBrush,
+    liquify_radius: u32,
+    liquify_strength: f32,
+    liquify_show_mesh: bool,
+    liquify_orig_pixels: Vec<u8>,
+    develop: DevelopParams,
+    tone_map: ToneMapParams,
+    slices: Vec<ExportSlice>,
+    snapshots: Vec<DocSnapshot>,
+    macro_recording: bool,
+    macro_steps: Vec<MacroStep>,
+    custom_brushes: Vec<CustomBrush>,
+    active_custom_brush: Option<u64>,
+    active_ttf: Option<TtfFont>,
+    active_font_name: str,
+    stylus_cfg: StylusConfig,
+    stylus_state: StylusState,
+    stylus_presets: Vec<StylusPreset>,
+    ruler_cfg: RulerConfig,
+    ruler_anchor_x: f32,
+    ruler_anchor_y: f32,
+    fill_gap_close: u32,
+    fill_expand: i32,
+    fill_erase_bucket: bool,
+    selection_layer_mode: bool,
+    last_tile_diff: Option<LayerTileDiff>,
+    last_tile_diff_layer: u64,
 }
 
 @derive(Eq, Show, Copy)
@@ -409,11 +507,17 @@ pub enum Msg {
     DuplicateLayer,
     MoveLayerUp,
     MoveLayerDown,
+    CreateGroup,
+    UngroupActive,
+    MoveLayerIntoGroup(u64, u64),
+    ToggleGroupCollapsed(u64),
     ReorderLayer(u64, u64),
     SelectLayer(u64),
     RenameLayer(str),
     SetLayerVisible(u64, bool),
     SetLayerOpacity(u64, u8),
+    SetLayerBlendMode(u64, BlendMode),
+    UngroupGroup(u64),
     SetBrushSize(u32),
     SetBrushColor(u8, u8, u8, u8),
     SetBrushOpacity(u8),
@@ -464,6 +568,11 @@ pub enum Msg {
     PasteImageBytesAt(Vec<u8>, i32, i32),
     NewTabFromImageBytes(Vec<u8>),
     CutSelection,
+    DeleteSelection,
+    FinishTextEdit,
+    TextTypeChar(u32),
+    TextBackspace,
+    TextNewline,
     SetFillTolerance(u8),
     ToggleFillContiguous,
     SetGradientKind(GradientKind),
@@ -529,6 +638,128 @@ pub enum Msg {
     SetBasicShape(BasicShape),
     ToggleShapeFilled,
     SetShapeStrokeWidth(u32),
+    SetActiveBlendMode(BlendMode),
+    StepActiveBlendMode(i32),
+    ToggleLayerLocked(u64),
+    CopyLayer(u64),
+    CutLayer(u64),
+    PasteCopiedLayer,
+    MergeLayerDown(u64),
+    MergeLayerUp(u64),
+    FlattenAllLayers,
+    MakeLayerMask(u64),
+    AddRasterMask,
+    RemoveRasterMask,
+    ToggleEditMask,
+    ToggleClipToBelow,
+    OpenLayerFxDialog,
+    SetLayerFx(LayerFx),
+    AddAdjustmentLayer(AdjustmentKind),
+    UpdateActiveAdjustment(f32, f32, f32),
+    AddLiveFilterLayer(FilterKind),
+    ApplyDestructiveFilter(FilterKind),
+    UpdateActiveFilter(f32, f32, f32),
+    ApplyFrequencySeparation,
+    SetSymmetry(SymmetryMode),
+    SetStabilizer(StabilizerMode),
+    SetDodgeMode(DodgeBurnMode),
+    SetBitDepth(BitDepth),
+    SetSmartShape(SmartShapeKind),
+    StepSmartShape(i32),
+    SetShapePoints(u32),
+    SetPenMode(PenMode),
+    CommitPenCurve(bool),
+    ClearPenCurve,
+    SetGridMode(GridMode),
+    ToggleSnapToGrid,
+    SetLiquifyBrush(LiquifyBrush),
+    SetLiquifyRadius(u32),
+    ToggleLiquifyMesh,
+    ResetLiquify,
+    SetDevelopExposure(f32),
+    SetDevelopContrast(f32),
+    SetDevelopTemp(f32),
+    SetDevelopSaturation(f32),
+    ToggleDevelopClipping,
+    CommitDevelop,
+    ResetDevelop,
+    SetToneMapPreset(ToneMapPreset),
+    SetToneMapCompression(f32),
+    SetToneMapLocalContrast(f32),
+    CommitToneMap,
+    AddSliceFromLayer,
+    SetSliceScale(u64, u32),
+    ClearSlices,
+    RunHdrMerge,
+    RunFocusMerge,
+    RunPanoramaStitch,
+    RunLiveStack(StackOperator),
+    RunAstroStack,
+    CreateSnapshot,
+    RestoreSnapshot(u64),
+    ToggleMacroRecord,
+    PlayMacro,
+    RunBatchMacroAllTabs,
+    ClearMacro,
+    CreateCustomBrushFromSelection,
+    ImportCustomBrushBytes(str, Vec<u8>),
+    LoadCustomBrushes(Vec<CustomBrush>),
+    SelectCustomBrush(Option<u64>),
+    StepCustomBrush(i32),
+    RenameActiveCustomBrush(str),
+    DeleteActiveCustomBrush,
+    SetSystemFont(Option<TtfFont>, str),
+    SetStylusPosMode(PositionSmoothMode),
+    SetStylusPosAmount(f32),
+    ToggleStylusCatchUp,
+    ToggleForceFade,
+    SetStylusPressureMode(PressureMode),
+    SetStylusPressureGamma(f32),
+    ToggleStylusInvertPressure,
+    SetStylusSpeedScaling(f32),
+    SetStylusScript(StrokeScript),
+    ToggleStylusHideCursor,
+    ApplyStylusPreset(u64),
+    SaveStylusPreset,
+    GenerateLSystem(LSystemPreset),
+    SetRulerKind(RulerKind),
+    SetRulerAccuracy(f32),
+    SetRulerAngle(f32),
+    ToggleRulerMagneticTicks,
+    SetFillGapClose(u32),
+    SetFillExpand(i32),
+    ToggleFillEraseBucket,
+    ToggleSelectionLayerMode,
+    ExportBrushPaletteQr,
+    ApplyComicPreset(ComicLayoutPreset),
+    SetComicGutter(u32),
+    SetComicBorderW(u32),
+    CommitComicPanels,
+    ClearComicPanels,
+    ToggleAnimTimeline,
+    SetAnimMode(AnimTimelineMode),
+    AnimSeekMs(u64),
+    AnimStepMs(i64),
+    AnimSetDurationMs(u64),
+    AnimAddKeyframe(AnimProp),
+    AnimAddAllKeyframes,
+    AnimDeleteKeyframe(AnimProp),
+    AnimCycleKeyframeEasing(u64, AnimProp, u64),
+    AnimCycleDefaultEasing,
+    AnimAddFrame,
+    AnimDuplicateFrame,
+    AnimDeleteFrame,
+    AnimSelectFrame(u64),
+    AnimStepFrame(i32),
+    AnimTogglePlay,
+    AnimSetFps(u32),
+    AnimToggleOnionSkin,
+    AnimBuildSpriteSheet,
+    ToggleTimelapseRec,
+    RenderTimelapseReplay,
+    RunAnimQaCheck,
+    Render25DCamera(f32, f32, f32),
+    Apply3DDeform(Deform3DMode, f32),
 }
 
 // ---------------------------------------------------------------------------
@@ -686,23 +917,31 @@ pub fn History.byte_size(h: History) -> u64 {
 }
 
 pub fn History.commit(mut h: History, label: str, move doc: Document) {
-    let keep: Vec<HistoryEntry> = Vec.with_capacity<HistoryEntry>(h.cursor + 2u64)
-    let keep_to: u64 = h.cursor + 1u64
-    for i: u64 in 0..keep_to {
-        keep.push(h.entries[i].clone())
+    // Drop redo branch in-place (zero cloning of existing history snapshots!)
+    while h.entries.len() > h.cursor + 1u64 {
+        let _ = try { h.entries.pop()?; true } catch { std.NotFound { .. } => false }
     }
-    keep.push(HistoryEntry { label: label.clone(), document: doc })
-    h.entries = keep
+    h.entries.push(HistoryEntry { label: label.clone(), document: doc })
     h.cursor = h.entries.len() - 1u64
 
-    // The current entry is never discarded. Older snapshots are dropped first.
-    while h.cursor > 0u64 && History.byte_size(h) > h.max_bytes {
-        let kept: Vec<HistoryEntry> = Vec.with_capacity<HistoryEntry>(h.entries.len() - 1u64)
-        for i: u64 in 1u64..h.entries.len() {
+    // Evict oldest snapshots in a single pass only when exceeding memory budget.
+    let drop_n: u64 = 0u64
+    let total: u64 = History.byte_size(h)
+    while drop_n < h.cursor && total > h.max_bytes {
+        total = if total > Document.byte_size(h.entries[drop_n].document) {
+            total - Document.byte_size(h.entries[drop_n].document)
+        } else {
+            0u64
+        }
+        drop_n += 1u64
+    }
+    if drop_n > 0u64 {
+        let kept: Vec<HistoryEntry> = Vec.with_capacity<HistoryEntry>(h.entries.len() - drop_n)
+        for i: u64 in drop_n..h.entries.len() {
             kept.push(h.entries[i].clone())
         }
         h.entries = kept
-        h.cursor -= 1u64
+        h.cursor -= drop_n
     }
 }
 
@@ -741,10 +980,30 @@ pub fn Document.add_layer(move doc: Document) -> Document {
     let next = doc
     let count: u64 = next.layers.len()
     let layer = Layer.transparent("Layer ${count + 1u64}", next.width, next.height, 0i32, 0i32)
-    next.layers.push(layer)
-    next.active_layer = next.layers.len() - 1u64
-    next.dirty = true
-    next
+    Document.push_layer_in_active_group(move next, move layer)
+}
+
+pub fn Document.push_layer_in_active_group(move doc: Document, move layer: Layer) -> Document {
+    let parent: u64 = if doc.active_layer < doc.layers.len() { doc.layers[doc.active_layer].parent_group } else { 0u64 }
+    layer.parent_group = parent
+    if parent == 0u64 {
+        doc.layers.push(layer)
+        doc.active_layer = doc.layers.len() - 1u64
+    } else if Document.group_index(doc, parent) is .Some(group_index) {
+        let out: Vec<Layer> = Vec.with_capacity<Layer>(doc.layers.len() + 1u64)
+        for i in 0u64..doc.layers.len() {
+            if i == group_index { out.push(layer.clone()) }
+            out.push(doc.layers[i].clone())
+        }
+        doc.layers = out
+        doc.active_layer = group_index
+    } else {
+        layer.parent_group = 0u64
+        doc.layers.push(layer)
+        doc.active_layer = doc.layers.len() - 1u64
+    }
+    doc.dirty = true
+    doc
 }
 
 pub fn Document.duplicate_layer(move doc: Document, index: u64) -> Document fails { EditError } {
@@ -784,8 +1043,11 @@ pub fn Document.delete_layer(move doc: Document, index: u64) -> Document fails {
 pub fn Document.reorder_layer(move doc: Document, from: u64, to: u64) -> Document fails { EditError } {
     if !valid_layer(doc, from) || to >= doc.layers.len() { fail EditError.InvalidLayer }
     if from == to { return doc }
+    if doc.layers[from].kind == .Group || doc.layers[to].kind == .Group { fail EditError.InvalidLayer }
+    let target_parent: u64 = doc.layers[to].parent_group
     let next = doc
     let moved = next.layers[from].clone()
+    moved.parent_group = target_parent
     let rest: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() - 1u64)
     for i: u64 in 0..next.layers.len() {
         if i != from { rest.push(next.layers[i].clone()) }
@@ -797,6 +1059,194 @@ pub fn Document.reorder_layer(move doc: Document, from: u64, to: u64) -> Documen
     }
     next.layers = out
     next.active_layer = to
+    next.dirty = true
+    next
+}
+
+pub fn Document.group_index(doc: Document, group_id: u64) -> Option<u64> {
+    for i in 0u64..doc.layers.len() {
+        if doc.layers[i].kind == .Group && doc.layers[i].group_id == group_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn layer_descends_from(doc: Document, index: u64, group_id: u64) -> bool {
+    if index >= doc.layers.len() || group_id == 0u64 { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        if parent == group_id { return true }
+        let .Some(pi) = Document.group_index(doc, parent) else { return false }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    false
+}
+
+pub fn Document.layer_depth(doc: Document, index: u64) -> u32 {
+    if index >= doc.layers.len() { return 0u32 }
+    let parent: u64 = doc.layers[index].parent_group
+    let depth: u32 = 0u32
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return depth }
+        depth += 1u32
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    depth
+}
+
+pub fn Document.hidden_by_collapsed_group(doc: Document, index: u64) -> bool {
+    if index >= doc.layers.len() { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return true }
+        if doc.layers[pi].collapsed { return true }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    false
+}
+
+pub fn Document.visible_layer_rank(doc: Document, index: u64) -> u64 {
+    let rank: u64 = 0u64
+    let i: u64 = doc.layers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !Document.hidden_by_collapsed_group(doc, i) {
+            if i == index { return rank }
+            rank += 1u64
+        }
+    }
+    rank
+}
+
+pub fn Document.layer_at_visible_rank(doc: Document, rank: u64) -> Option<u64> {
+    let visible_rank: u64 = 0u64
+    let i: u64 = doc.layers.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !Document.hidden_by_collapsed_group(doc, i) {
+            if visible_rank == rank { return .Some(i) }
+            visible_rank += 1u64
+        }
+    }
+    .None
+}
+
+pub fn Document.visible_layer_count(doc: Document) -> u64 {
+    let count: u64 = 0u64
+    for i in 0u64..doc.layers.len() {
+        if !Document.hidden_by_collapsed_group(doc, i) { count += 1u64 }
+    }
+    count
+}
+
+pub fn Document.layer_effectively_visible(doc: Document, index: u64) -> bool {
+    if index >= doc.layers.len() || !doc.layers[index].visible { return false }
+    let parent: u64 = doc.layers[index].parent_group
+    let hops: u64 = 0u64
+    while parent != 0u64 && hops < doc.layers.len() {
+        let .Some(pi) = Document.group_index(doc, parent) else { return false }
+        if !doc.layers[pi].visible { return false }
+        parent = doc.layers[pi].parent_group
+        hops += 1u64
+    }
+    true
+}
+
+pub fn Document.create_group(move doc: Document, index: u64) -> Document fails { EditError } {
+    if index >= doc.layers.len() || doc.layers[index].kind == .Group { fail EditError.InvalidLayer }
+    let next = doc
+    let gid: u64 = 1u64
+    for i in 0u64..next.layers.len() {
+        if next.layers[i].group_id >= gid { gid = next.layers[i].group_id + 1u64 }
+    }
+    let old_parent: u64 = next.layers[index].parent_group
+    let group = Layer {
+        name: "Group ${gid}", visible: true, opacity: 255u8,
+        width: next.width, height: next.height, offset_x: 0i32, offset_y: 0i32,
+        pixels: [], kind: .Group, group_id: gid, parent_group: old_parent,
+    }
+    next.layers[index].parent_group = gid
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() + 1u64)
+    for i in 0u64..next.layers.len() {
+        out.push(next.layers[i].clone())
+        if i == index { out.push(group.clone()) }
+    }
+    next.layers = out
+    next.active_layer = index
+    next.dirty = true
+    next
+}
+
+pub fn Document.ungroup(move doc: Document, group_index: u64) -> Document fails { EditError } {
+    if group_index >= doc.layers.len() || doc.layers[group_index].kind != .Group { fail EditError.InvalidLayer }
+    let next = doc
+    let gid: u64 = next.layers[group_index].group_id
+    let parent: u64 = next.layers[group_index].parent_group
+    for i in 0u64..next.layers.len() {
+        if next.layers[i].parent_group == gid { next.layers[i].parent_group = parent }
+    }
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len() - 1u64)
+    for i in 0u64..next.layers.len() { if i != group_index { out.push(next.layers[i].clone()) } }
+    next.layers = out
+    if next.active_layer > group_index { next.active_layer -= 1u64 }
+    else if next.active_layer == group_index { next.active_layer = if group_index > 0u64 { group_index - 1u64 } else { 0u64 } }
+    next.dirty = true
+    next
+}
+
+pub fn Document.move_layer_into_group(move doc: Document, source: u64, group_index: u64) -> Document fails { EditError } {
+    if source >= doc.layers.len() || group_index >= doc.layers.len()
+        || doc.layers[group_index].kind != .Group || doc.layers[source].kind == .Group
+    { fail EditError.InvalidLayer }
+    let gid: u64 = doc.layers[group_index].group_id
+    if source == group_index || doc.layers[source].parent_group == gid { return doc }
+    if layer_descends_from(doc, group_index, doc.layers[source].group_id) { fail EditError.InvalidLayer }
+    let next = doc
+    let moved = next.layers[source].clone()
+    let old_active: u64 = next.active_layer
+    let out: Vec<Layer> = Vec.with_capacity<Layer>(next.layers.len())
+    for i in 0u64..next.layers.len() { if i != source { out.push(next.layers[i].clone()) } }
+    let target_index: u64 = 0u64
+    for i in 0u64..out.len() {
+        if out[i].kind == .Group && out[i].group_id == gid { target_index = i; break }
+    }
+    if target_index >= out.len() { fail EditError.InvalidLayer }
+    let insert_at: u64 = target_index
+    let final_layers: Vec<Layer> = Vec.with_capacity<Layer>(out.len())
+    for i in 0u64..out.len() {
+        if i == insert_at {
+            let child = moved.clone()
+            child.parent_group = gid
+            final_layers.push(child)
+        }
+        let item = out[i].clone()
+        if item.kind == .Group && item.group_id == gid { item.collapsed = false }
+        final_layers.push(item)
+    }
+    if insert_at >= out.len() {
+        let child = moved.clone()
+        child.parent_group = gid
+        final_layers.push(child)
+    }
+    next.layers = final_layers
+    if old_active == source { next.active_layer = insert_at }
+    else {
+        let adjusted: u64 = if old_active > source { old_active - 1u64 } else { old_active }
+        next.active_layer = if adjusted >= insert_at { adjusted + 1u64 } else { adjusted }
+    }
+    next.dirty = true
+    next
+}
+
+pub fn Document.toggle_group_collapsed(move doc: Document, index: u64) -> Document fails { EditError } {
+    if index >= doc.layers.len() || doc.layers[index].kind != .Group { fail EditError.InvalidLayer }
+    let next = doc
+    next.layers[index].collapsed = !next.layers[index].collapsed
     next.dirty = true
     next
 }
@@ -924,19 +1374,34 @@ priv fn paint_stamp_f32(
     let oy: i64 = offset_y.to_i64()
     let lwi: i64 = layer_w.to_i64()
     let lhi: i64 = layer_h.to_i64()
+    let is_round: bool = shape == .Round
+    let inner_r2: f32 = inner_r * inner_r
+    let outer_r2: f32 = outer_r * outer_r
     let y: i64 = y0
     while y < y1 {
         let ly: i64 = y - oy
-        if ly >= 0i64 && ly < lhi {
+        let dyf: f32 = y.to_f32() - cy
+        let dy2: f32 = dyf * dyf
+        if ly >= 0i64 && ly < lhi && (!is_round || radius <= 0.0f32 || dy2 < outer_r2) {
             let x: i64 = x0
             while x < x1 {
                 let lx: i64 = x - ox
                 if lx >= 0i64 && lx < lwi {
                     let cov: f32 = if radius <= 0.0f32 {
                         if x == cxi && y == cyi { 1.0f32 } else { 0.0f32 }
+                    } else if is_round {
+                        let dxf: f32 = x.to_f32() - cx
+                        let d2: f32 = dxf * dxf + dy2
+                        if d2 <= inner_r2 {
+                            1.0f32
+                        } else if d2 >= outer_r2 {
+                            0.0f32
+                        } else {
+                            let t: f32 = (outer_r - std.f32.sqrt(d2)) * inv_span
+                            t * t * (3.0f32 - 2.0f32 * t)
+                        }
                     } else {
                         let dxf: f32 = x.to_f32() - cx
-                        let dyf: f32 = y.to_f32() - cy
                         let dist: f32 = brush_shape_dist(shape, dxf, dyf)
                         if dist <= inner_r {
                             1.0f32
@@ -1167,6 +1632,60 @@ pub fn Document.composite_rect_into(
     let ry1: u64 = if y1.to_u64() > dh { dh } else { y1.to_u64() }
     if rx0 >= rx1 || ry0 >= ry1 { return }
 
+    // Ultra-fast single-pass path for a single full-canvas Normal opaque pixel layer (no mask, no FX).
+    // Cuts memory bandwidth by ~60% (skips zero-clear pass and skips comp_dst re-read pass).
+    if doc.layers.len() == 1u64 {
+        let l0_ok: bool = doc.layers[0u64].visible
+            && doc.layers[0u64].kind == .Pixel
+            && doc.layers[0u64].opacity == 255u8
+            && doc.layers[0u64].blend_mode == .Normal
+            && doc.layers[0u64].offset_x == 0i32
+            && doc.layers[0u64].offset_y == 0i32
+            && doc.layers[0u64].width == doc.width
+            && doc.layers[0u64].height == doc.height
+            && !(doc.layers[0u64].mask_enabled && (doc.layers[0u64].mask is .Some(_)))
+            && !LayerFx.has_any(doc.layers[0u64].fx)
+        if l0_ok {
+            let src0 = doc.layers[0u64].pixels.view_of()
+            let write_prev: bool = preview_dst.len() >= dw * dh * 4u64
+            let y: u64 = ry0
+            while y < ry1 {
+                let row: u64 = y * dw * 4u64
+                let cy_bit: u64 = (y >> 3u64) & 1u64
+                let x: u64 = rx0
+                while x < rx1 {
+                    let off: u64 = row + x * 4u64
+                    let sr: u8 = src0[off]
+                    let sg: u8 = src0[off + 1u64]
+                    let sb: u8 = src0[off + 2u64]
+                    let sa: u8 = src0[off + 3u64]
+                    comp_dst[off] = sr; comp_dst[off + 1u64] = sg; comp_dst[off + 2u64] = sb; comp_dst[off + 3u64] = sa
+                    if write_prev {
+                        if sa == 255u8 {
+                            preview_dst[off] = sr; preview_dst[off + 1u64] = sg; preview_dst[off + 2u64] = sb; preview_dst[off + 3u64] = 255u8
+                        } else {
+                            let chk: u64 = if (((x >> 3u64) & 1u64) ^ cy_bit) == 0u64 { 204u64 } else { 154u64 }
+                            if sa == 0u8 {
+                                let cu: u8 = chk.to_u8()
+                                preview_dst[off] = cu; preview_dst[off + 1u64] = cu; preview_dst[off + 2u64] = cu; preview_dst[off + 3u64] = 255u8
+                            } else {
+                                let sau: u64 = sa.to_u64()
+                                let inv: u64 = 255u64 - sau
+                                preview_dst[off] = ((sr.to_u64() * sau + chk * inv + 127u64) / 255u64).to_u8()
+                                preview_dst[off + 1u64] = ((sg.to_u64() * sau + chk * inv + 127u64) / 255u64).to_u8()
+                                preview_dst[off + 2u64] = ((sb.to_u64() * sau + chk * inv + 127u64) / 255u64).to_u8()
+                                preview_dst[off + 3u64] = 255u8
+                            }
+                        }
+                    }
+                    x += 1u64
+                }
+                y += 1u64
+            }
+            return
+        }
+    }
+
     // Clear target region in comp_dst first.
     let y: u64 = ry0
     while y < ry1 {
@@ -1183,16 +1702,59 @@ pub fn Document.composite_rect_into(
         y += 1u64
     }
 
-    // Composite every visible layer directly from its pixel buffer (no cloning).
+    // Composite every visible layer directly from its pixel buffer (no cloning on Normal fast path).
     let nlayers: u64 = doc.layers.len()
     for i: u64 in 0u64..nlayers {
-        if !doc.layers[i].visible || doc.layers[i].opacity == 0u8 { continue }
+        if !Document.layer_effectively_visible(doc, i) || doc.layers[i].opacity == 0u8 { continue }
+        let lkind: LayerKind = doc.layers[i].kind
+        if lkind == .Group { continue }
+        let lop: u64 = doc.layers[i].opacity.to_u64()
+        let parent: u64 = doc.layers[i].parent_group
+        let hops: u64 = 0u64
+        while parent != 0u64 && hops < nlayers {
+            let .Some(gi) = Document.group_index(doc, parent) else { break }
+            lop = lop * doc.layers[gi].opacity.to_u64() / 255u64
+            parent = doc.layers[gi].parent_group
+            hops += 1u64
+        }
+        if lop == 0u64 { continue }
+        if lkind == .Adjustment {
+            if doc.layers[i].adjustment is .Some(adj) {
+                apply_adjustment_rgba(adj, mut comp_dst, doc.width, doc.height, doc.layers[i].opacity)
+            }
+            continue
+        }
+        if lkind == .LiveFilter {
+            if doc.layers[i].live_filter is .Some(flt) {
+                apply_filter_rgba(flt, mut comp_dst, doc.width, doc.height, doc.layers[i].opacity)
+            }
+            continue
+        }
         let lox: i64 = doc.layers[i].offset_x.to_i64()
         let loy: i64 = doc.layers[i].offset_y.to_i64()
         let lw: i64 = doc.layers[i].width.to_i64()
         let lh: i64 = doc.layers[i].height.to_i64()
-        let lop: u64 = doc.layers[i].opacity.to_u64()
-        let src = doc.layers[i].pixels.view_of()
+        let has_fx: bool = LayerFx.has_any(doc.layers[i].fx)
+        let fx_pixels: Vec<u8> = if has_fx {
+            evaluate_layer_fx_rgba(doc.layers[i].pixels.view_of(), doc.layers[i].width, doc.layers[i].height, doc.layers[i].fx)
+        } else {
+            []
+        }
+        let src = if has_fx { fx_pixels.view_of() } else { doc.layers[i].pixels.view_of() }
+        let bmode: BlendMode = if doc.layers[i].blend_mode != .Normal { doc.layers[i].blend_mode } else {
+            let inherited: BlendMode = .Normal
+            let parent_mode: u64 = doc.layers[i].parent_group
+            let mode_hops: u64 = 0u64
+            while parent_mode != 0u64 && mode_hops < nlayers {
+                let .Some(gi) = Document.group_index(doc, parent_mode) else { break }
+                if doc.layers[gi].blend_mode != .Normal { inherited = doc.layers[gi].blend_mode; break }
+                parent_mode = doc.layers[gi].parent_group
+                mode_hops += 1u64
+            }
+            inherited
+        }
+        let has_mask: bool = doc.layers[i].mask_enabled && (doc.layers[i].mask is .Some(_))
+        let clip_below: bool = doc.layers[i].clip_to_below
 
         let iy0: i64 = max_i64(ry0.to_i64(), loy)
         let iy1: i64 = min_i64(ry1.to_i64(), loy + lh)
@@ -1204,6 +1766,7 @@ pub fn Document.composite_rect_into(
         while py < iy1 {
             let ly: u64 = (py - loy).to_u64()
             let srow: u64 = ly * lw.to_u64() * 4u64
+            let mrow: u64 = ly * lw.to_u64()
             let drow: u64 = py.to_u64() * dw * 4u64
             let px: i64 = ix0
             while px < ix1 {
@@ -1212,13 +1775,61 @@ pub fn Document.composite_rect_into(
                 let sa_raw: u64 = src[lof + 3u64].to_u64()
                 if sa_raw > 0u64 {
                     let sin_a: u64 = if lop == 255u64 { sa_raw } else { sa_raw * lop / 255u64 }
+                    if has_mask && sin_a > 0u64 {
+                        if doc.layers[i].mask is .Some(mvec) {
+                            let mi: u64 = mrow + lx
+                            if mi < mvec.len() {
+                                sin_a = sin_a * mvec[mi].to_u64() / 255u64
+                            }
+                        }
+                    }
+                    let doff: u64 = drow + px.to_u64() * 4u64
+                    if clip_below && sin_a > 0u64 {
+                        let base_a: u64 = comp_dst[doff + 3u64].to_u64()
+                        sin_a = sin_a * base_a / 255u64
+                    }
                     if sin_a > 0u64 {
-                        let doff: u64 = drow + px.to_u64() * 4u64
-                        if sin_a == 255u64 {
-                            comp_dst[doff] = src[lof]
-                            comp_dst[doff + 1u64] = src[lof + 1u64]
-                            comp_dst[doff + 2u64] = src[lof + 2u64]
-                            comp_dst[doff + 3u64] = 255u8
+                        if bmode == .Normal {
+                            if sin_a == 255u64 {
+                                comp_dst[doff] = src[lof]
+                                comp_dst[doff + 1u64] = src[lof + 1u64]
+                                comp_dst[doff + 2u64] = src[lof + 2u64]
+                                comp_dst[doff + 3u64] = 255u8
+                            } else {
+                                let dst_a: u64 = comp_dst[doff + 3u64].to_u64()
+                                if dst_a == 0u64 {
+                                    comp_dst[doff] = src[lof]
+                                    comp_dst[doff + 1u64] = src[lof + 1u64]
+                                    comp_dst[doff + 2u64] = src[lof + 2u64]
+                                    comp_dst[doff + 3u64] = sin_a.to_u8()
+                                } else {
+                                    let dst_remain: u64 = dst_a * (255u64 - sin_a) / 255u64
+                                    let out_a: u64 = sin_a + dst_remain
+                                    let rr: u64 = (src[lof].to_u64() * sin_a + comp_dst[doff].to_u64() * dst_remain) / out_a
+                                    let gg: u64 = (src[lof + 1u64].to_u64() * sin_a + comp_dst[doff + 1u64].to_u64() * dst_remain) / out_a
+                                    let bb: u64 = (src[lof + 2u64].to_u64() * sin_a + comp_dst[doff + 2u64].to_u64() * dst_remain) / out_a
+                                    comp_dst[doff] = if rr > 255u64 { 255u8 } else { rr.to_u8() }
+                                    comp_dst[doff + 1u64] = if gg > 255u64 { 255u8 } else { gg.to_u8() }
+                                    comp_dst[doff + 2u64] = if bb > 255u64 { 255u8 } else { bb.to_u8() }
+                                    comp_dst[doff + 3u64] = if out_a > 255u64 { 255u8 } else { out_a.to_u8() }
+                                }
+                            }
+                        } else if bmode == .Erase {
+                            let dst_a: u64 = comp_dst[doff + 3u64].to_u64()
+                            let na: u64 = dst_a * (255u64 - sin_a) / 255u64
+                            comp_dst[doff + 3u64] = na.to_u8()
+                            if na == 0u64 {
+                                comp_dst[doff] = 0u8
+                                comp_dst[doff + 1u64] = 0u8
+                                comp_dst[doff + 2u64] = 0u8
+                            }
+                        } else if bmode == .Dissolve {
+                            if dissolve_hash(px.to_u32(), py.to_u32()).to_u64() < sin_a {
+                                comp_dst[doff] = src[lof]
+                                comp_dst[doff + 1u64] = src[lof + 1u64]
+                                comp_dst[doff + 2u64] = src[lof + 2u64]
+                                comp_dst[doff + 3u64] = 255u8
+                            }
                         } else {
                             let dst_a: u64 = comp_dst[doff + 3u64].to_u64()
                             if dst_a == 0u64 {
@@ -1227,14 +1838,26 @@ pub fn Document.composite_rect_into(
                                 comp_dst[doff + 2u64] = src[lof + 2u64]
                                 comp_dst[doff + 3u64] = sin_a.to_u8()
                             } else {
+                                let sr_f: f32 = src[lof].to_u64().to_f32() / 255.0f32
+                                let sg_f: f32 = src[lof + 1u64].to_u64().to_f32() / 255.0f32
+                                let sb_f: f32 = src[lof + 2u64].to_u64().to_f32() / 255.0f32
+                                let dr_f: f32 = comp_dst[doff].to_u64().to_f32() / 255.0f32
+                                let dg_f: f32 = comp_dst[doff + 1u64].to_u64().to_f32() / 255.0f32
+                                let db_f: f32 = comp_dst[doff + 2u64].to_u64().to_f32() / 255.0f32
+                                let (br_f, bg_f, bb_f) = blend_rgb(bmode, sr_f, sg_f, sb_f, dr_f, dg_f, db_f)
+                                let br: u64 = (br_f * 255.0f32 + 0.5f32).to_i64().to_u64()
+                                let bg: u64 = (bg_f * 255.0f32 + 0.5f32).to_i64().to_u64()
+                                let bb: u64 = (bb_f * 255.0f32 + 0.5f32).to_i64().to_u64()
                                 let dst_remain: u64 = dst_a * (255u64 - sin_a) / 255u64
                                 let out_a: u64 = sin_a + dst_remain
-                                let rr: u64 = (src[lof].to_u64() * sin_a + comp_dst[doff].to_u64() * dst_remain) / out_a
-                                let gg: u64 = (src[lof + 1u64].to_u64() * sin_a + comp_dst[doff + 1u64].to_u64() * dst_remain) / out_a
-                                let bb: u64 = (src[lof + 2u64].to_u64() * sin_a + comp_dst[doff + 2u64].to_u64() * dst_remain) / out_a
+                                let both_a: u64 = sin_a * dst_a / 255u64
+                                let src_only: u64 = sin_a - both_a
+                                let rr: u64 = (br * both_a + src[lof].to_u64() * src_only + comp_dst[doff].to_u64() * dst_remain) / out_a
+                                let gg: u64 = (bg * both_a + src[lof + 1u64].to_u64() * src_only + comp_dst[doff + 1u64].to_u64() * dst_remain) / out_a
+                                let bb_out: u64 = (bb * both_a + src[lof + 2u64].to_u64() * src_only + comp_dst[doff + 2u64].to_u64() * dst_remain) / out_a
                                 comp_dst[doff] = if rr > 255u64 { 255u8 } else { rr.to_u8() }
                                 comp_dst[doff + 1u64] = if gg > 255u64 { 255u8 } else { gg.to_u8() }
-                                comp_dst[doff + 2u64] = if bb > 255u64 { 255u8 } else { bb.to_u8() }
+                                comp_dst[doff + 2u64] = if bb_out > 255u64 { 255u8 } else { bb_out.to_u8() }
                                 comp_dst[doff + 3u64] = if out_a > 255u64 { 255u8 } else { out_a.to_u8() }
                             }
                         }
@@ -1320,6 +1943,13 @@ pub fn Document.crop(move doc: Document, rect: CropRect) -> Document fails { Edi
     }
     let next = doc
     for i: u64 in 0..next.layers.len() {
+        if next.layers[i].kind == .Group {
+            next.layers[i].width = rect.width
+            next.layers[i].height = rect.height
+            next.layers[i].offset_x = 0i32
+            next.layers[i].offset_y = 0i32
+            continue
+        }
         let layer = next.layers[i].clone()
         let out = Vec.with_capacity_u8(rect.width.to_u64() * rect.height.to_u64() * 4u64)
         let y: u64 = 0u64
@@ -1387,8 +2017,16 @@ pub fn Document.resize_canvas_anchored(move doc: Document, width: u32, height: u
     let dy: i32 = ((height.to_i64() - next.height.to_i64()) * ay / 2i64).to_i32()
     if dx != 0i32 || dy != 0i32 {
         for i: u64 in 0u64..next.layers.len() {
-            next.layers[i].offset_x += dx
-            next.layers[i].offset_y += dy
+            if next.layers[i].kind != .Group {
+                next.layers[i].offset_x += dx
+                next.layers[i].offset_y += dy
+            }
+        }
+    }
+    for i: u64 in 0u64..next.layers.len() {
+        if next.layers[i].kind == .Group {
+            next.layers[i].width = width
+            next.layers[i].height = height
         }
     }
     next.width = width
@@ -1445,11 +2083,28 @@ pub fn Layer.resized_with(layer: Layer, width: u32, height: u32, filter: Resampl
     if width == 0u32 || height == 0u32 { fail EditError.InvalidSize }
     let source = image.Image { w: layer.width, h: layer.height, pixels: layer.pixels.clone() }
     let result = try { image.resample(source, width, height, to_image_filter(filter))? } catch { _ => fail EditError.Unsupported }
-    let out = layer.clone()
-    out.width = width
-    out.height = height
-    out.pixels = result.pixels
-    out
+    Layer {
+        name: layer.name.clone(),
+        visible: layer.visible,
+        opacity: layer.opacity,
+        blend_mode: layer.blend_mode,
+        kind: layer.kind,
+        width,
+        height,
+        offset_x: layer.offset_x,
+        offset_y: layer.offset_y,
+        pixels: result.pixels,
+        mask: layer.mask.clone(),
+        mask_enabled: layer.mask_enabled,
+        clip_to_below: layer.clip_to_below,
+        adjustment: layer.adjustment,
+        live_filter: layer.live_filter,
+        fx: layer.fx,
+        text_frame: layer.text_frame.clone(),
+        group_id: layer.group_id,
+        parent_group: layer.parent_group,
+        collapsed: layer.collapsed,
+    }
 }
 
 pub fn Layer.resized(layer: Layer, width: u32, height: u32) -> Layer fails { EditError } {
@@ -1511,6 +2166,140 @@ priv fn sample_bilinear_rgba(pixels: [u8], w: u32, h: u32, sx: f32, sy: f32) -> 
     (r, g, b, a)
 }
 
+/// Ultra-fast nearest-neighbor live resize preview (zero float math, skips transparent pixels).
+/// Final bilinear quality is committed on `PointerUp`.
+priv fn layer_transformed_rect_fast(orig: Layer, out_w: u32, out_h: u32, out_x: i32, out_y: i32, flip_x: bool, flip_y: bool) -> Layer {
+    let w: u32 = clamp_dim(out_w.to_i64())
+    let h: u32 = clamp_dim(out_h.to_i64())
+    let w64: u64 = w.to_u64()
+    let h64: u64 = h.to_u64()
+    let sw64: u64 = orig.width.to_u64()
+    let sh64: u64 = orig.height.to_u64()
+    let count: u64 = w64 * h64 * 4u64
+    let src = orig.pixels.view_of()
+    let pixels = Vec.with_capacity_u8(count)
+    pixels.write_zeroed_u8(count, { mut dst: [u8] =>
+        if sw64 > 0u64 && sh64 > 0u64 {
+            let y: u64 = 0u64
+            while y < h64 {
+                let sy_raw: u64 = (y * sh64) / h64
+                let sy: u64 = if flip_y { sh64 - 1u64 - sy_raw } else { sy_raw }
+                let srow: u64 = sy * sw64 * 4u64
+                let drow: u64 = y * w64 * 4u64
+                let x: u64 = 0u64
+                while x < w64 {
+                    let sx_raw: u64 = (x * sw64) / w64
+                    let sx: u64 = if flip_x { sw64 - 1u64 - sx_raw } else { sx_raw }
+                    let soff: u64 = srow + sx * 4u64
+                    let sa: u8 = src[soff + 3u64]
+                    if sa != 0u8 {
+                        let doff: u64 = drow + x * 4u64
+                        dst[doff] = src[soff]
+                        dst[doff + 1u64] = src[soff + 1u64]
+                        dst[doff + 2u64] = src[soff + 2u64]
+                        dst[doff + 3u64] = sa
+                    }
+                    x += 1u64
+                }
+                y += 1u64
+            }
+        }
+        count
+    })
+    Layer {
+        name: orig.name.clone(),
+        visible: orig.visible,
+        opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
+        blend_mode: orig.blend_mode,
+        width: w,
+        height: h,
+        offset_x: out_x,
+        offset_y: out_y,
+        pixels,
+    }
+}
+
+/// Ultra-fast incremental nearest-neighbor live rotation preview.
+/// Final bilinear quality is committed on `PointerUp`.
+priv fn layer_rotated_fast(orig: Layer, angle_rad: f32) -> Layer {
+    let sw: f32 = orig.width.to_f32()
+    let sh: f32 = orig.height.to_f32()
+    let sw_i: i64 = orig.width.to_i64()
+    let sh_i: i64 = orig.height.to_i64()
+    let sw64: u64 = orig.width.to_u64()
+    let c: f32 = std.f32.cos(angle_rad)
+    let s: f32 = std.f32.sin(angle_rad)
+    let ac: f32 = if c < 0.0f32 { -c } else { c }
+    let as_: f32 = if s < 0.0f32 { -s } else { s }
+    let rw: u32 = clamp_dim((sw * ac + sh * as_ + 0.999f32).to_i64())
+    let rh: u32 = clamp_dim((sw * as_ + sh * ac + 0.999f32).to_i64())
+    let rw64: u64 = rw.to_u64()
+    let rh64: u64 = rh.to_u64()
+    let orig_cx: f32 = orig.offset_x.to_f32() + sw * 0.5f32
+    let orig_cy: f32 = orig.offset_y.to_f32() + sh * 0.5f32
+    let new_ox: i32 = (orig_cx - rw.to_f32() * 0.5f32 + 0.5f32).to_i64().to_i32()
+    let new_oy: i32 = (orig_cy - rh.to_f32() * 0.5f32 + 0.5f32).to_i64().to_i32()
+    let dst_cx: f32 = rw.to_f32() * 0.5f32
+    let dst_cy: f32 = rh.to_f32() * 0.5f32
+    let src_cx: f32 = sw * 0.5f32
+    let src_cy: f32 = sh * 0.5f32
+    let src = orig.pixels.view_of()
+    let count: u64 = rw64 * rh64 * 4u64
+    let pixels = Vec.with_capacity_u8(count)
+    pixels.write_zeroed_u8(count, { mut dst: [u8] =>
+        let dx0: f32 = 0.5f32 - dst_cx
+        let y: u64 = 0u64
+        while y < rh64 {
+            let dy: f32 = y.to_f32() + 0.5f32 - dst_cy
+            let sx: f32 = dx0 * c + dy * s + src_cx
+            let sy: f32 = -dx0 * s + dy * c + src_cy
+            let row: u64 = y * rw64 * 4u64
+            let x: u64 = 0u64
+            while x < rw64 {
+                if sx >= 0.0f32 && sy >= 0.0f32 {
+                    let ix: i64 = sx.to_i64()
+                    let iy: i64 = sy.to_i64()
+                    if ix >= 0i64 && ix < sw_i && iy >= 0i64 && iy < sh_i {
+                        let soff: u64 = (iy.to_u64() * sw64 + ix.to_u64()) * 4u64
+                        let sa: u8 = src[soff + 3u64]
+                        if sa != 0u8 {
+                            let doff: u64 = row + x * 4u64
+                            dst[doff] = src[soff]
+                            dst[doff + 1u64] = src[soff + 1u64]
+                            dst[doff + 2u64] = src[soff + 2u64]
+                            dst[doff + 3u64] = sa
+                        }
+                    }
+                }
+                sx += c
+                sy -= s
+                x += 1u64
+            }
+            y += 1u64
+        }
+        count
+    })
+    Layer {
+        name: orig.name.clone(),
+        visible: orig.visible,
+        opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
+        blend_mode: orig.blend_mode,
+        width: rw,
+        height: rh,
+        offset_x: new_ox,
+        offset_y: new_oy,
+        pixels,
+    }
+}
+
 priv fn layer_transformed_rect(orig: Layer, out_w: u32, out_h: u32, out_x: i32, out_y: i32, flip_x: bool, flip_y: bool) -> Layer {
     let w: u32 = clamp_dim(out_w.to_i64())
     let h: u32 = clamp_dim(out_h.to_i64())
@@ -1547,6 +2336,10 @@ priv fn layer_transformed_rect(orig: Layer, out_w: u32, out_h: u32, out_x: i32, 
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         width: w,
         height: h,
         offset_x: out_x,
@@ -1601,6 +2394,10 @@ pub fn Layer.rotated(orig: Layer, angle_rad: f32) -> Layer {
         name: orig.name.clone(),
         visible: orig.visible,
         opacity: orig.opacity,
+        kind: orig.kind,
+        group_id: orig.group_id,
+        parent_group: orig.parent_group,
+        collapsed: orig.collapsed,
         width: rw,
         height: rh,
         offset_x: new_ox,
@@ -1617,6 +2414,13 @@ pub fn Document.resize_document_with(move doc: Document, width: u32, height: u32
     let old_h: u64 = next.height.to_u64()
     for i: u64 in 0..next.layers.len() {
         let layer = next.layers[i].clone()
+        if layer.kind == .Group {
+            next.layers[i].width = width
+            next.layers[i].height = height
+            next.layers[i].offset_x = 0i32
+            next.layers[i].offset_y = 0i32
+            continue
+        }
         let lw: u32 = if layer.width.to_u64() * width.to_u64() / old_w < 1u64 { 1u32 } else { (layer.width.to_u64() * width.to_u64() / old_w).to_u32() }
         let lh: u32 = if layer.height.to_u64() * height.to_u64() / old_h < 1u64 { 1u32 } else { (layer.height.to_u64() * height.to_u64() / old_h).to_u32() }
         let scaled = try { Layer.resized_with(layer, lw, lh, filter)? } catch { EditError.InvalidSize | EditError.Unsupported => fail EditError.OutOfBounds, _ => ? }
@@ -1828,6 +2632,7 @@ pub fn Model.init(move doc: Document) -> Model {
         text_cursor_y: (dh / 3u32).to_i64().to_i32(),
         text_frame_preview: CropRect { x: 0u32, y: 0u32, width: 0u32, height: 0u32 },
         has_text_frame_preview: false,
+        editing_text: false,
         basic_shape: .Square,
         shape_filled: true,
         shape_stroke_w: 4u32,
@@ -1853,7 +2658,125 @@ pub fn Model.init(move doc: Document) -> Model {
         grad_end_x: 0i64,
         grad_end_y: 0i64,
         grad_preview: false,
+        bit_depth: .Bits8,
+        symmetry: .Off,
+        stabilizer: .Off,
+        dodge_mode: .Dodge,
+        clone_src_x: 0i64,
+        clone_src_y: 0i64,
+        clone_has_src: false,
+        smudge_r: 0u8,
+        smudge_g: 0u8,
+        smudge_b: 0u8,
+        smudge_a: 0u8,
+        smudge_has_sample: false,
+        editing_mask: false,
+        smart_shape: .Rectangle,
+        shape_points: 5u32,
+        pen_mode: .Pen,
+        pen_pts_x: [],
+        pen_pts_y: [],
+        pen_stroke_w: 3u32,
+        grid_mode: .Off,
+        grid_spacing: 32u32,
+        snap_to_grid: false,
+        liquify_brush: .PushForward,
+        liquify_radius: 36u32,
+        liquify_strength: 0.55f32,
+        liquify_show_mesh: true,
+        liquify_orig_pixels: [],
+        develop: DevelopParams.default(),
+        tone_map: tone_map_for_preset(.Default),
+        slices: [],
+        snapshots: [],
+        macro_recording: false,
+        macro_steps: [],
+        custom_brushes: [],
+        active_custom_brush: .None,
+        active_ttf: .None,
+        active_font_name: "Built-in Sans",
+        stylus_cfg: StylusConfig.default(),
+        stylus_state: StylusState.new(),
+        stylus_presets: default_stylus_presets(),
+        ruler_cfg: RulerConfig.default(),
+        ruler_anchor_x: 0.0f32,
+        ruler_anchor_y: 0.0f32,
+        fill_gap_close: 0u32,
+        fill_expand: 0i32,
+        fill_erase_bucket: false,
+        selection_layer_mode: false,
+        last_tile_diff: .None,
+        last_tile_diff_layer: 0u64,
     }
+}
+
+pub fn Model.stylus_config(m: Model) -> StylusConfig { m.stylus_cfg }
+pub fn Model.stylus_preset_count(m: Model) -> u64 { m.stylus_presets.len() }
+pub fn Model.ruler_config(m: Model) -> RulerConfig { m.ruler_cfg }
+pub fn Model.fill_gap_close(m: Model) -> u32 { m.fill_gap_close }
+pub fn Model.fill_expand(m: Model) -> i32 { m.fill_expand }
+pub fn Model.fill_erase_bucket(m: Model) -> bool { m.fill_erase_bucket }
+pub fn Model.selection_layer_mode(m: Model) -> bool { m.selection_layer_mode }
+
+pub fn Model.custom_brush_count(m: Model) -> u64 { m.custom_brushes.len() }
+pub fn Model.active_custom_brush_index(m: Model) -> Option<u64> { m.active_custom_brush }
+pub fn Model.active_custom_brush_name(m: Model) -> str {
+    if m.active_custom_brush is .Some(bi) {
+        if bi < m.custom_brushes.len() { return m.custom_brushes[bi].name.clone() }
+    }
+    ""
+}
+pub fn Model.active_font_name(m: Model) -> str { m.active_font_name.clone() }
+pub fn Model.has_system_ttf(m: Model) -> bool { m.active_ttf is .Some(_) }
+
+pub fn Model.smart_shape(m: Model) -> SmartShapeKind { m.smart_shape }
+pub fn Model.shape_points(m: Model) -> u32 { m.shape_points }
+pub fn Model.pen_mode(m: Model) -> PenMode { m.pen_mode }
+pub fn Model.pen_point_count(m: Model) -> u64 { m.pen_pts_x.len() }
+pub fn Model.pen_point_at(m: Model, i: u64) -> (i64, i64) {
+    if i < m.pen_pts_x.len() && i < m.pen_pts_y.len() { (m.pen_pts_x[i], m.pen_pts_y[i]) } else { (0i64, 0i64) }
+}
+pub fn Model.grid_mode(m: Model) -> GridMode { m.grid_mode }
+pub fn Model.grid_spacing(m: Model) -> u32 { m.grid_spacing }
+pub fn Model.snap_to_grid(m: Model) -> bool { m.snap_to_grid }
+pub fn Model.liquify_brush(m: Model) -> LiquifyBrush { m.liquify_brush }
+pub fn Model.liquify_radius(m: Model) -> u32 { m.liquify_radius }
+pub fn Model.liquify_show_mesh(m: Model) -> bool { m.liquify_show_mesh }
+pub fn Model.develop_params(m: Model) -> DevelopParams { m.develop }
+pub fn Model.tone_map_params(m: Model) -> ToneMapParams { m.tone_map }
+pub fn Model.slice_count(m: Model) -> u64 { m.slices.len() }
+pub fn Model.snapshot_count(m: Model) -> u64 { m.snapshots.len() }
+pub fn Model.macro_recording(m: Model) -> bool { m.macro_recording }
+pub fn Model.macro_step_count(m: Model) -> u64 { m.macro_steps.len() }
+
+pub fn Model.bit_depth(m: Model) -> BitDepth { m.bit_depth }
+pub fn Model.symmetry(m: Model) -> SymmetryMode { m.symmetry }
+pub fn Model.stabilizer(m: Model) -> StabilizerMode { m.stabilizer }
+pub fn Model.dodge_mode(m: Model) -> DodgeBurnMode { m.dodge_mode }
+pub fn Model.editing_mask(m: Model) -> bool { m.editing_mask }
+pub fn Model.active_blend_mode(m: Model) -> BlendMode {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].blend_mode } else { .Normal }
+}
+pub fn Model.active_layer_fx(m: Model) -> LayerFx {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].fx } else { LayerFx {} }
+}
+pub fn Model.active_adjustment(m: Model) -> Option<AdjustmentParams> {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].adjustment } else { .None }
+}
+pub fn Model.active_live_filter(m: Model) -> Option<FilterParams> {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].live_filter } else { .None }
+}
+pub fn Model.active_has_mask(m: Model) -> bool {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].mask is .Some(_) } else { false }
+}
+pub fn Model.active_clip_to_below(m: Model) -> bool {
+    let idx: u64 = m.document.active_layer
+    if idx < m.document.layers.len() { m.document.layers[idx].clip_to_below } else { false }
 }
 
 pub fn Model.document(m: Model) -> Document { m.document.clone() }
@@ -1873,6 +2796,57 @@ pub fn Model.fill_contiguous(m: Model) -> bool { m.fill_contiguous }
 pub fn Model.gradient_kind(m: Model) -> GradientKind { m.gradient_kind }
 pub fn Model.gradient_preview(m: Model) -> Option<(i64, i64, i64, i64)> {
     if m.grad_preview { .Some((m.grad_start_x, m.grad_start_y, m.grad_end_x, m.grad_end_y)) } else { .None }
+}
+pub fn Model.is_editing_text(m: Model) -> bool { m.editing_text && Model.active_is_text_frame(m) }
+pub fn Model.active_text_box(m: Model) -> Option<(f32, f32, f32, f32)> {
+    let idx: u64 = m.document.active_layer
+    if idx >= m.document.layers.len() { return .None }
+    let l = m.document.layers[idx]
+    if l.text_frame is .Some(_) {
+        .Some((l.offset_x.to_f32(), l.offset_y.to_f32(), l.width.to_f32(), l.height.to_f32()))
+    } else {
+        .None
+    }
+}
+
+priv fn append_utf8_char(s: str, ch: u32) -> str {
+    let src = std.bytes.of_str(s)
+    let out: Vec<u8> = Vec.with_capacity_u8(src.len() + 4u64)
+    for i in 0u64..src.len() { out.push(src[i]) }
+    if ch < 128u32 {
+        out.push(ch.to_u8())
+    } else if ch < 2048u32 {
+        out.push((0xC0u32 | (ch >> 6u32)).to_u8())
+        out.push((0x80u32 | (ch & 0x3Fu32)).to_u8())
+    } else if ch < 65536u32 {
+        out.push((0xE0u32 | (ch >> 12u32)).to_u8())
+        out.push((0x80u32 | ((ch >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (ch & 0x3Fu32)).to_u8())
+    } else {
+        out.push((0xF0u32 | (ch >> 18u32)).to_u8())
+        out.push((0x80u32 | ((ch >> 12u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | ((ch >> 6u32) & 0x3Fu32)).to_u8())
+        out.push((0x80u32 | (ch & 0x3Fu32)).to_u8())
+    }
+    match try std.text.from_utf8(out) {
+        .Ok(res) => res,
+        .Err(_) => s.clone(),
+    }
+}
+
+priv fn pop_last_utf8_char(s: str) -> str {
+    let src = std.bytes.of_str(s)
+    if src.len() == 0u64 { return "" }
+    let end: u64 = src.len() - 1u64
+    while end > 0u64 && (src[end] & 0xC0u8) == 0x80u8 {
+        end -= 1u64
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(end)
+    for i in 0u64..end { out.push(src[i]) }
+    match try std.text.from_utf8(out) {
+        .Ok(res) => res,
+        .Err(_) => "",
+    }
 }
 pub fn Model.light_ui(m: Model) -> bool { m.light_ui }
 pub fn Model.theme(m: Model) -> StudioTheme { m.theme }
@@ -2071,7 +3045,90 @@ priv fn mark_dirty_bounds(mut m: Model, x0: i64, y0: i64, x1: i64, y1: i64) {
     }
 }
 
-priv fn paint_stroke_curve(mut m: Model, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, mode: PaintMode) {
+priv fn paint_mask_dab(mut m: Model, cx: f32, cy: f32, mode: PaintMode) {
+    let idx: u64 = m.document.active_layer
+    if idx >= m.document.layers.len() { return }
+    let lw: i64 = m.document.layers[idx].width.to_i64()
+    let lh: i64 = m.document.layers[idx].height.to_i64()
+    let ox: i64 = m.document.layers[idx].offset_x.to_i64()
+    let oy: i64 = m.document.layers[idx].offset_y.to_i64()
+    let rad: f32 = if m.brush_size <= 1u32 { 1.0f32 } else { m.brush_size.to_f32() * 0.5f32 }
+    let pad: i64 = rad.to_i64() + 1i64
+    let cxi: i64 = cx.to_i64()
+    let cyi: i64 = cy.to_i64()
+    let target: u8 = if mode == .Erase { 0u8 } else {
+        let luma: u32 = (m.brush_r.to_u32() * 77u32 + m.brush_g.to_u32() * 150u32 + m.brush_b.to_u32() * 29u32) >> 8u32
+        luma.to_u8()
+    }
+    if m.document.layers[idx].mask is .Some(mvec) {
+        let next_mask: Vec<u8> = mvec.clone()
+        for dy in (-pad)..=pad {
+            let ly: i64 = cyi + dy - oy
+            if ly < 0i64 || ly >= lh { continue }
+            for dx in (-pad)..=pad {
+                let lx: i64 = cxi + dx - ox
+                if lx < 0i64 || lx >= lw { continue }
+                let dist: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if dist <= rad {
+                    let mi: u64 = (ly * lw + lx).to_u64()
+                    if mi < next_mask.len() { next_mask[mi] = target }
+                }
+            }
+        }
+        m.document.layers[idx].mask = .Some(next_mask)
+        m.document.dirty = true
+        mark_dirty_bounds(mut m, cxi - pad - 2i64, cyi - pad - 2i64, cxi + pad + 3i64, cyi + pad + 3i64)
+    }
+}
+
+priv fn paint_stroke_curve_single(mut m: Model, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, mode: PaintMode) {
+    if m.editing_mask && Model.active_has_mask(m) {
+        paint_mask_dab(mut m, x1, y1, mode)
+        return
+    }
+    if m.active_custom_brush is .Some(bi) {
+        if bi < m.custom_brushes.len() && m.document.active_layer < m.document.layers.len() {
+            let brush: CustomBrush = CustomBrush.clone_brush(m.custom_brushes[bi])
+            let idx: u64 = m.document.active_layer
+            let lw: u32 = m.document.layers[idx].width
+            let lh: u32 = m.document.layers[idx].height
+            let ox: i32 = m.document.layers[idx].offset_x
+            let oy: i32 = m.document.layers[idx].offset_y
+            let dw: u32 = m.document.width
+            let dh: u32 = m.document.height
+            let sel_active: bool = m.has_selection && m.selection_mask.active
+            let erase: bool = mode == .Erase
+            let l1x: f32 = cx - x0; let l1y: f32 = cy - y0
+            let l2x: f32 = x1 - cx; let l2y: f32 = y1 - cy
+            let approx_len: f32 = std.f32.sqrt(l1x * l1x + l1y * l1y) + std.f32.sqrt(l2x * l2x + l2y * l2y)
+            let spacing: f32 = if brush.spacing < 0.08f32 { 0.25f32 } else { brush.spacing }
+            let step_px: f32 = m.brush_size.to_f32() * spacing
+            let eff_step: f32 = if step_px < 1.5f32 { 1.5f32 } else { step_px }
+            let count: u64 = m.document.layers[idx].pixels.len()
+            let dst = m.document.layers[idx].pixels.slice_mut(0u64, count)
+            if approx_len < 0.5f32 {
+                stamp_custom_brush_f32(brush, mut dst, lw, lh, ox, oy, dw, dh, sel_active, m.selection_mask.alpha.view_of(), x1, y1, m.brush_size, m.brush_r, m.brush_g, m.brush_b, m.brush_a, m.brush_flow, erase)
+            } else {
+                let raw_steps: i64 = (approx_len / eff_step + 0.5f32).to_i64()
+                let steps: i64 = if raw_steps < 1i64 { 1i64 } else if raw_steps > 512i64 { 512i64 } else { raw_steps }
+                for i in 1i64..=steps {
+                    let t: f32 = i.to_f32() / steps.to_f32()
+                    let u: f32 = 1.0f32 - t
+                    let px: f32 = u * u * x0 + 2.0f32 * u * t * cx + t * t * x1
+                    let py: f32 = u * u * y0 + 2.0f32 * u * t * cy + t * t * y1
+                    stamp_custom_brush_f32(brush, mut dst, lw, lh, ox, oy, dw, dh, sel_active, m.selection_mask.alpha.view_of(), px, py, m.brush_size, m.brush_r, m.brush_g, m.brush_b, m.brush_a, m.brush_flow, erase)
+                }
+            }
+            m.document.dirty = true
+            let pad: i64 = (m.brush_size.to_i64() / 2i64) + 4i64
+            let min_x: f32 = if x0 < cx { if x0 < x1 { x0 } else { x1 } } else { if cx < x1 { cx } else { x1 } }
+            let max_x: f32 = if x0 > cx { if x0 > x1 { x0 } else { x1 } } else { if cx > x1 { cx } else { x1 } }
+            let min_y: f32 = if y0 < cy { if y0 < y1 { y0 } else { y1 } } else { if cy < y1 { cy } else { y1 } }
+            let max_y: f32 = if y0 > cy { if y0 > y1 { y0 } else { y1 } } else { if cy > y1 { cy } else { y1 } }
+            mark_dirty_bounds(mut m, min_x.to_i64() - pad, min_y.to_i64() - pad, max_x.to_i64() + pad + 1i64, max_y.to_i64() + pad + 1i64)
+            return
+        }
+    }
     let sel: Option<CropRect> = if m.has_selection { .Some(m.selection) } else { .None }
     let sel_active: bool = m.has_selection && m.selection_mask.active
     let use_mask: bool = m.stroke_use_mask
@@ -2111,6 +3168,248 @@ priv fn paint_stroke_curve(mut m: Model, x0: f32, y0: f32, cx: f32, cy: f32, x1:
     mark_dirty_bounds(mut m, min_x.to_i64() - pad, min_y.to_i64() - pad, max_x.to_i64() + pad + 1i64, max_y.to_i64() + pad + 1i64)
 }
 
+priv fn paint_stroke_curve(mut m: Model, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, mode: PaintMode) {
+    if m.document.active_layer < m.document.layers.len() && m.document.layers[m.document.active_layer].locked {
+        m.status = "Layer is locked"
+        return
+    }
+    if m.timelapse_rec && m.timelapse_log.len() < 4096u64 {
+        m.timelapse_log.push(TimelapseStroke {
+            x0, y0, cx, cy, x1, y1,
+            size: m.brush_size,
+            r: m.brush_r, g: m.brush_g, b: m.brush_b, a: m.brush_a,
+            hardness: m.brush_hardness,
+            erase: mode == .Erase,
+        })
+    }
+    paint_stroke_curve_single(mut m, x0, y0, cx, cy, x1, y1, mode)
+    if m.symmetry == .Off { return }
+    let dw: f32 = m.document.width.to_f32()
+    let dh: f32 = m.document.height.to_f32()
+    let midx: f32 = dw * 0.5f32
+    let midy: f32 = dh * 0.5f32
+    match m.symmetry {
+        .Off => {},
+        .MirrorX => {
+            paint_stroke_curve_single(mut m, dw - x0, y0, dw - cx, cy, dw - x1, y1, mode)
+        },
+        .MirrorY => {
+            paint_stroke_curve_single(mut m, x0, dh - y0, cx, dh - cy, x1, dh - y1, mode)
+        },
+        .Radial4 | .Radial8 => {
+            let count: u32 = if m.symmetry == .Radial8 { 8u32 } else { 4u32 }
+            let step: f32 = 6.2831853f32 / count.to_f32()
+            for k in 1u32..count {
+                let ang: f32 = step * k.to_f32()
+                let ca: f32 = std.f32.cos(ang)
+                let sa: f32 = std.f32.sin(ang)
+                let rx0: f32 = midx + (x0 - midx) * ca - (y0 - midy) * sa
+                let ry0: f32 = midy + (x0 - midx) * sa + (y0 - midy) * ca
+                let rcx: f32 = midx + (cx - midx) * ca - (cy - midy) * sa
+                let rcy: f32 = midy + (cx - midx) * sa + (cy - midy) * ca
+                let rx1: f32 = midx + (x1 - midx) * ca - (y1 - midy) * sa
+                let ry1: f32 = midy + (x1 - midx) * sa + (y1 - midy) * ca
+                paint_stroke_curve_single(mut m, rx0, ry0, rcx, rcy, rx1, ry1, mode)
+            }
+        },
+    }
+}
+
+priv fn stabilize_point(m: Model, x: f32, y: f32) -> (f32, f32) {
+    if !m.stroke_has_prev || m.stabilizer == .Off { return (x, y) }
+    match m.stabilizer {
+        .Off => (x, y),
+        .Rope => {
+            let dx: f32 = x - m.stroke_prev_x
+            let dy: f32 = y - m.stroke_prev_y
+            let d: f32 = std.f32.sqrt(dx * dx + dy * dy)
+            let rope_len: f32 = 12.0f32
+            if d <= rope_len {
+                (m.stroke_prev_x, m.stroke_prev_y)
+            } else {
+                let pull: f32 = (d - rope_len) / d
+                (m.stroke_prev_x + dx * pull, m.stroke_prev_y + dy * pull)
+            }
+        },
+        .Window => {
+            (m.stroke_prev_x * 0.65f32 + x * 0.35f32, m.stroke_prev_y * 0.65f32 + y * 0.35f32)
+        },
+    }
+}
+
+priv fn apply_retouch_dab(mut m: Model, tool: Tool, x: i64, y: i64) {
+    let idx: u64 = m.document.active_layer
+    if idx >= m.document.layers.len() { return }
+    let lw: i64 = m.document.layers[idx].width.to_i64()
+    let lh: i64 = m.document.layers[idx].height.to_i64()
+    let ox: i64 = m.document.layers[idx].offset_x.to_i64()
+    let oy: i64 = m.document.layers[idx].offset_y.to_i64()
+    let rad: i64 = if m.brush_size <= 2u32 { 1i64 } else { (m.brush_size / 2u32).to_i64() }
+    let rad_f: f32 = rad.to_f32()
+    let strength: f32 = (m.brush_flow.to_u64().to_f32() / 255.0f32) * 0.45f32
+
+    if tool == .Smudge {
+        let lx0: i64 = x - ox
+        let ly0: i64 = y - oy
+        if !m.smudge_has_sample && lx0 >= 0i64 && ly0 >= 0i64 && lx0 < lw && ly0 < lh {
+            let o0: u64 = (ly0 * lw + lx0).to_u64() * 4u64
+            m.smudge_r = m.document.layers[idx].pixels[o0]
+            m.smudge_g = m.document.layers[idx].pixels[o0 + 1u64]
+            m.smudge_b = m.document.layers[idx].pixels[o0 + 2u64]
+            m.smudge_a = m.document.layers[idx].pixels[o0 + 3u64]
+            m.smudge_has_sample = true
+        }
+        if !m.smudge_has_sample { return }
+        for dy in (-rad)..=rad {
+            let ly: i64 = y + dy - oy
+            if ly < 0i64 || ly >= lh { continue }
+            for dx in (-rad)..=rad {
+                let lx: i64 = x + dx - ox
+                if lx < 0i64 || lx >= lw { continue }
+                let d: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if d > rad_f { continue }
+                let w: f32 = (1.0f32 - d / (rad_f + 1.0f32)) * strength
+                let iw: f32 = 1.0f32 - w
+                let off: u64 = (ly * lw + lx).to_u64() * 4u64
+                m.document.layers[idx].pixels[off] = (m.document.layers[idx].pixels[off].to_u64().to_f32() * iw + m.smudge_r.to_u64().to_f32() * w).to_i64().to_u8()
+                m.document.layers[idx].pixels[off + 1u64] = (m.document.layers[idx].pixels[off + 1u64].to_u64().to_f32() * iw + m.smudge_g.to_u64().to_f32() * w).to_i64().to_u8()
+                m.document.layers[idx].pixels[off + 2u64] = (m.document.layers[idx].pixels[off + 2u64].to_u64().to_f32() * iw + m.smudge_b.to_u64().to_f32() * w).to_i64().to_u8()
+            }
+        }
+        if lx0 >= 0i64 && ly0 >= 0i64 && lx0 < lw && ly0 < lh {
+            let o0: u64 = (ly0 * lw + lx0).to_u64() * 4u64
+            m.smudge_r = ((m.smudge_r.to_u32() * 3u32 + m.document.layers[idx].pixels[o0].to_u32()) >> 2u32).to_u8()
+            m.smudge_g = ((m.smudge_g.to_u32() * 3u32 + m.document.layers[idx].pixels[o0 + 1u64].to_u32()) >> 2u32).to_u8()
+            m.smudge_b = ((m.smudge_b.to_u32() * 3u32 + m.document.layers[idx].pixels[o0 + 2u64].to_u32()) >> 2u32).to_u8()
+        }
+    } else if tool == .BlurBrush {
+        let src: Vec<u8> = m.document.layers[idx].pixels.clone()
+        for dy in (-rad)..=rad {
+            let ly: i64 = y + dy - oy
+            if ly <= 0i64 || ly >= lh - 1i64 { continue }
+            for dx in (-rad)..=rad {
+                let lx: i64 = x + dx - ox
+                if lx <= 0i64 || lx >= lw - 1i64 { continue }
+                let d: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if d > rad_f { continue }
+                let sr: u32 = 0u32; let sg: u32 = 0u32; let sb: u32 = 0u32
+                for ky in -1i64..=1i64 {
+                    for kx in -1i64..=1i64 {
+                        let noff: u64 = ((ly + ky) * lw + (lx + kx)).to_u64() * 4u64
+                        sr += src[noff].to_u32()
+                        sg += src[noff + 1u64].to_u32()
+                        sb += src[noff + 2u64].to_u32()
+                    }
+                }
+                let off: u64 = (ly * lw + lx).to_u64() * 4u64
+                m.document.layers[idx].pixels[off] = (sr / 9u32).to_u8()
+                m.document.layers[idx].pixels[off + 1u64] = (sg / 9u32).to_u8()
+                m.document.layers[idx].pixels[off + 2u64] = (sb / 9u32).to_u8()
+            }
+        }
+    } else if tool == .DodgeBurn {
+        for dy in (-rad)..=rad {
+            let ly: i64 = y + dy - oy
+            if ly < 0i64 || ly >= lh { continue }
+            for dx in (-rad)..=rad {
+                let lx: i64 = x + dx - ox
+                if lx < 0i64 || lx >= lw { continue }
+                let d: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if d > rad_f { continue }
+                let w: f32 = (1.0f32 - d / (rad_f + 1.0f32)) * 0.18f32
+                let off: u64 = (ly * lw + lx).to_u64() * 4u64
+                if m.document.layers[idx].pixels[off + 3u64] == 0u8 { continue }
+                let r: f32 = m.document.layers[idx].pixels[off].to_u64().to_f32()
+                let g: f32 = m.document.layers[idx].pixels[off + 1u64].to_u64().to_f32()
+                let b: f32 = m.document.layers[idx].pixels[off + 2u64].to_u64().to_f32()
+                let nr: f32 = r; let ng: f32 = g; let nb: f32 = b
+                match m.dodge_mode {
+                    .Dodge => { nr = r + (255.0f32 - r) * w; ng = g + (255.0f32 - g) * w; nb = b + (255.0f32 - b) * w },
+                    .Burn => { nr = r * (1.0f32 - w); ng = g * (1.0f32 - w); nb = b * (1.0f32 - w) },
+                    .Sponge => {
+                        let l: f32 = r * 0.299f32 + g * 0.587f32 + b * 0.114f32
+                        nr = r + (l - r) * w
+                        ng = g + (l - g) * w
+                        nb = b + (l - b) * w
+                    },
+                }
+                m.document.layers[idx].pixels[off] = if nr < 0.0f32 { 0u8 } else if nr > 255.0f32 { 255u8 } else { nr.to_i64().to_u8() }
+                m.document.layers[idx].pixels[off + 1u64] = if ng < 0.0f32 { 0u8 } else if ng > 255.0f32 { 255u8 } else { ng.to_i64().to_u8() }
+                m.document.layers[idx].pixels[off + 2u64] = if nb < 0.0f32 { 0u8 } else if nb > 255.0f32 { 255u8 } else { nb.to_i64().to_u8() }
+            }
+        }
+    } else if tool == .Clone {
+        if !m.clone_has_src { return }
+        let src: Vec<u8> = m.document.layers[idx].pixels.clone()
+        let cdx: i64 = m.clone_src_x - m.drag_x
+        let cdy: i64 = m.clone_src_y - m.drag_y
+        for dy in (-rad)..=rad {
+            let ly: i64 = y + dy - oy
+            let sy: i64 = ly + cdy
+            if ly < 0i64 || ly >= lh || sy < 0i64 || sy >= lh { continue }
+            for dx in (-rad)..=rad {
+                let lx: i64 = x + dx - ox
+                let sx: i64 = lx + cdx
+                if lx < 0i64 || lx >= lw || sx < 0i64 || sx >= lw { continue }
+                let d: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                if d > rad_f { continue }
+                let soff: u64 = (sy * lw + sx).to_u64() * 4u64
+                let doff: u64 = (ly * lw + lx).to_u64() * 4u64
+                m.document.layers[idx].pixels[doff] = src[soff]
+                m.document.layers[idx].pixels[doff + 1u64] = src[soff + 1u64]
+                m.document.layers[idx].pixels[doff + 2u64] = src[soff + 2u64]
+                m.document.layers[idx].pixels[doff + 3u64] = src[soff + 3u64]
+            }
+        }
+    } else if tool == .Healing {
+        // Content-aware radial ring blend (inpainting / blemish heal from surrounding ring)
+        let sr: u64 = 0u64; let sg: u64 = 0u64; let sb: u64 = 0u64; let sa: u64 = 0u64; let cnt: u64 = 0u64
+        let r_out: i64 = rad + 3i64
+        for dy in (-r_out)..=r_out {
+            let ly: i64 = y + dy - oy
+            if ly < 0i64 || ly >= lh { continue }
+            for dx in (-r_out)..=r_out {
+                let lx: i64 = x + dx - ox
+                if lx < 0i64 || lx >= lw { continue }
+                let d2: i64 = dx * dx + dy * dy
+                if d2 > rad * rad && d2 <= r_out * r_out {
+                    let off: u64 = (ly * lw + lx).to_u64() * 4u64
+                    sr += m.document.layers[idx].pixels[off].to_u64()
+                    sg += m.document.layers[idx].pixels[off + 1u64].to_u64()
+                    sb += m.document.layers[idx].pixels[off + 2u64].to_u64()
+                    sa += m.document.layers[idx].pixels[off + 3u64].to_u64()
+                    cnt += 1u64
+                }
+            }
+        }
+        if cnt > 0u64 {
+            let ar: f32 = (sr / cnt).to_f32()
+            let ag: f32 = (sg / cnt).to_f32()
+            let ab: f32 = (sb / cnt).to_f32()
+            let aa: u8 = (sa / cnt).to_u8()
+            for dy in (-rad)..=rad {
+                let ly: i64 = y + dy - oy
+                if ly < 0i64 || ly >= lh { continue }
+                for dx in (-rad)..=rad {
+                    let lx: i64 = x + dx - ox
+                    if lx < 0i64 || lx >= lw { continue }
+                    let d: f32 = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+                    if d > rad_f { continue }
+                    let w: f32 = 1.0f32 - (d / (rad_f + 1.0f32)) * 0.5f32
+                    let iw: f32 = 1.0f32 - w
+                    let off: u64 = (ly * lw + lx).to_u64() * 4u64
+                    m.document.layers[idx].pixels[off] = (m.document.layers[idx].pixels[off].to_u64().to_f32() * iw + ar * w).to_i64().to_u8()
+                    m.document.layers[idx].pixels[off + 1u64] = (m.document.layers[idx].pixels[off + 1u64].to_u64().to_f32() * iw + ag * w).to_i64().to_u8()
+                    m.document.layers[idx].pixels[off + 2u64] = (m.document.layers[idx].pixels[off + 2u64].to_u64().to_f32() * iw + ab * w).to_i64().to_u8()
+                    if m.document.layers[idx].pixels[off + 3u64] < aa { m.document.layers[idx].pixels[off + 3u64] = aa }
+                }
+            }
+        }
+    }
+    m.document.dirty = true
+    mark_dirty_bounds(mut m, x - rad - 3i64, y - rad - 3i64, x + rad + 4i64, y + rad + 4i64)
+}
+
 fn tool_name(t: Tool) -> str {
     match t {
         .Move => "Move", .Hand => "Hand", .Zoom => "Zoom", .Brush => "Brush",
@@ -2118,7 +3417,10 @@ fn tool_name(t: Tool) -> str {
         .Lasso => "Lasso", .SelectionBrush => "Selection Brush",
         .FloodSelect => "Magic Wand", .ColorPicker => "Color Picker",
         .FloodFill => "Paint Bucket", .Gradient => "Gradient",
-        .Text => "Text", .Shape => "Shape",
+        .Text => "Text", .Shape => "Shape", .Pen => "Pen Tool",
+        .Smudge => "Smudge", .BlurBrush => "Blur Brush", .DodgeBurn => "Dodge / Burn",
+        .Clone => "Clone Stamp", .Healing => "Healing Brush",
+        .LassoFill => "Lasso Fill", .LassoEraser => "Lasso Eraser", .CopyPen => "Copy Pen", .FrameDivider => "Frame Divider",
     }
 }
 
@@ -2261,6 +3563,10 @@ pub fn Layer.skewed(layer: Layer, skew_x_deg: f32, skew_y_deg: f32) -> Layer {
         name: layer.name.clone(),
         visible: layer.visible,
         opacity: layer.opacity,
+        kind: layer.kind,
+        group_id: layer.group_id,
+        parent_group: layer.parent_group,
+        collapsed: layer.collapsed,
         width: nw,
         height: nh,
         offset_x: nx,
@@ -2304,6 +3610,27 @@ priv fn apply_flood_fill(mut m: Model, seed_x: i64, seed_y: i64) {
     let sel_active: bool = m.has_selection && m.selection_mask.active
     if sel_active && SelectionMask.alpha_at(m.selection_mask, seed_x, seed_y) == 0u8 {
         m.status = "Click inside selection to fill"
+        return
+    }
+    if m.fill_gap_close > 0u32 || m.fill_expand != 0i32 || m.fill_erase_bucket {
+        let cur = Model.document(m)
+        let n: u64 = cur.layers[idx].pixels.len()
+        let ps = cur.layers[idx].pixels.slice_mut(0u64, n)
+        let opts = SmartFillOpts {
+            tolerance: m.fill_tolerance,
+            gap_close_px: m.fill_gap_close,
+            expand_px: m.fill_expand,
+            erase_bucket: m.fill_erase_bucket,
+        }
+        let filled_smart: u64 = smart_flood_fill_rgba(mut ps, cur.layers[idx].width, cur.layers[idx].height, lx, ly, opts, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+        if filled_smart > 0u64 {
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, if m.fill_erase_bucket { "Eraser bucket" } else { "Smart bucket fill" }, cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.fill_erase_bucket { "Erased ${filled_smart} px" } else { "Smart filled ${filled_smart} px" }
+        }
         return
     }
     let total: u64 = l.width.to_u64() * l.height.to_u64()
@@ -2653,7 +3980,7 @@ priv fn rerender_active_text_frame(mut m: Model) {
         let next_tf = make_text_frame_from_model(m, tf.content, tf.box_w, tf.box_h, tf.shape_clip)
         let ox: i32 = m.document.layers[idx].offset_x
         let oy: i32 = m.document.layers[idx].offset_y
-        m.document.layers[idx] = render_text_frame_layer(next_tf, ox, oy)
+        m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox, oy, m.active_ttf)
         m.document.dirty = true
         mark_dirty_full(mut m)
         m.revision += 1u64
@@ -2696,7 +4023,11 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
             begin_edit_history(mut m, "Rotate layer")
             let idx: u64 = m.document.active_layer
             if idx < m.document.layers.len() {
-                m.document.layers[idx] = Layer.rotated(orig, angle)
+                m.document.layers[idx] = if m.drag_active {
+                    layer_rotated_fast(orig, angle)
+                } else {
+                    Layer.rotated(orig, angle)
+                }
                 m.document.dirty = true
                 mark_dirty_full(mut m)
                 m.revision += 1u64
@@ -2725,7 +4056,7 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
                 begin_edit_history(mut m, "Scale text frame")
                 let idx: u64 = m.document.active_layer
                 if idx < m.document.layers.len() {
-                    m.document.layers[idx] = render_text_frame_layer(next_tf, ox.to_i64().to_i32(), oy.to_i64().to_i32())
+                    m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox.to_i64().to_i32(), oy.to_i64().to_i32(), m.active_ttf)
                     m.text_size = (next_tf.font_size + 0.5f32).to_i64().to_u32()
                     m.document.dirty = true
                     mark_dirty_full(mut m)
@@ -2898,13 +4229,17 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
                 let next_tf: TextFrame = TextFrame.clone_frame(orig_tf)
                 next_tf.box_w = rw
                 next_tf.box_h = rh
-                m.document.layers[idx] = render_text_frame_layer(next_tf, rx.to_i64().to_i32(), ry.to_i64().to_i32())
+                m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, rx.to_i64().to_i32(), ry.to_i64().to_i32(), m.active_ttf)
                 m.document.dirty = true
                 mark_dirty_full(mut m)
                 m.revision += 1u64
                 m.status = "Reflow text frame ${rw} x ${rh}"
             } else {
-                m.document.layers[idx] = layer_transformed_rect(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                m.document.layers[idx] = if m.drag_active {
+                    layer_transformed_rect_fast(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                } else {
+                    layer_transformed_rect(orig, rw, rh, rx.to_i64().to_i32(), ry.to_i64().to_i32(), flip_x, flip_y)
+                }
                 m.document.dirty = true
                 mark_dirty_full(mut m)
                 m.revision += 1u64
@@ -2917,30 +4252,106 @@ priv fn apply_transform_drag(mut m: Model, x: i64, y: i64) {
 
 fn apply_pointer_move(mut m: Model, x: i64, y: i64) {
     if !m.drag_active { return }
+    if m.persona == .Liquify {
+        let idx: u64 = m.document.active_layer
+        if idx < m.document.layers.len() {
+            begin_edit_history(mut m, "Liquify warp")
+            let lw: u32 = m.document.layers[idx].width
+            let lh: u32 = m.document.layers[idx].height
+            let lx: f32 = (x - m.document.layers[idx].offset_x.to_i64()).to_f32()
+            let ly: f32 = (y - m.document.layers[idx].offset_y.to_i64()).to_f32()
+            let dx: f32 = (x - m.drag_x).to_f32()
+            let dy: f32 = (y - m.drag_y).to_f32()
+            let n: u64 = m.document.layers[idx].pixels.len()
+            let dst = m.document.layers[idx].pixels.slice_mut(0u64, n)
+            apply_liquify_dab_rgba(mut dst, m.liquify_orig_pixels.view_of(), lw, lh, m.liquify_brush, lx, ly, dx, dy, m.liquify_radius.to_f32(), m.liquify_strength)
+            m.document.dirty = true
+            let r_i: i64 = m.liquify_radius.to_i64() + 4i64
+            mark_dirty_bounds(mut m, x - r_i, y - r_i, x + r_i, y + r_i)
+            m.revision += 1u64
+            m.drag_x = x
+            m.drag_y = y
+            m.status = "Liquify: ${liquify_brush_name(m.liquify_brush)}"
+        }
+        return
+    }
     match m.tool {
         .Brush | .Eraser => {
+            if m.selection_layer_mode {
+                SelectionMask.ensure_size(mut m.selection_mask, m.document.width, m.document.height)
+                let rad: i64 = (m.brush_size / 2u32).to_i64()
+                let smode: SelectionMode = if m.tool == .Eraser { .Subtract } else { .Add }
+                let empty_v: Vec<u8> = []
+                SelectionMask.paint_dab(mut m.selection_mask, smode, x, y, if rad < 1i64 { 1i64 } else { rad }, SelBrushOpts { soft: true, snap_edges: false }, empty_v.view_of())
+                sync_selection_from_mask(mut m)
+                m.status = "Selection Layer painted"
+                return
+            }
             begin_edit_history(mut m, if m.tool == .Eraser { "Erase stroke" } else { "Brush stroke" })
             let mode: PaintMode = if m.tool == .Eraser { .Erase } else { .Draw }
-            let fx: f32 = x.to_f32()
-            let fy: f32 = y.to_f32()
-            if !m.stroke_has_prev {
-                paint_stroke_curve(mut m, fx, fy, fx, fy, fx, fy, mode)
-                m.stroke_prev_x = fx
-                m.stroke_prev_y = fy
-                m.stroke_mid_x = fx
-                m.stroke_mid_y = fy
-                m.stroke_has_prev = true
-            } else {
-                let mid_x: f32 = (m.stroke_prev_x + fx) * 0.5f32
-                let mid_y: f32 = (m.stroke_prev_y + fy) * 0.5f32
-                paint_stroke_curve(mut m, m.stroke_mid_x, m.stroke_mid_y, m.stroke_prev_x, m.stroke_prev_y, mid_x, mid_y, mode)
-                m.stroke_mid_x = mid_x
-                m.stroke_mid_y = mid_y
-                m.stroke_prev_x = fx
-                m.stroke_prev_y = fy
+            let (raw_fx, raw_fy) = stabilize_point(m, x.to_f32(), y.to_f32())
+            let (rx, ry) = snap_point_to_ruler(m.ruler_cfg, raw_fx, raw_fy, m.ruler_anchor_x, m.ruler_anchor_y)
+            let (fx, fy, size_scale, should_stamp) = stylus_step(mut m.stylus_state, m.stylus_cfg, rx, ry, 1.0f32)
+            if should_stamp {
+                let saved_sz: u32 = m.brush_size
+                if size_scale != 1.0f32 {
+                    let scaled: i64 = (saved_sz.to_f32() * size_scale + 0.5f32).to_i64()
+                    m.brush_size = if scaled < 1i64 { 1u32 } else if scaled > 512i64 { 512u32 } else { scaled.to_u32() }
+                }
+                if !m.stroke_has_prev {
+                    paint_stroke_curve(mut m, fx, fy, fx, fy, fx, fy, mode)
+                    m.stroke_prev_x = fx
+                    m.stroke_prev_y = fy
+                    m.stroke_mid_x = fx
+                    m.stroke_mid_y = fy
+                    m.stroke_has_prev = true
+                } else {
+                    let mid_x: f32 = (m.stroke_prev_x + fx) * 0.5f32
+                    let mid_y: f32 = (m.stroke_prev_y + fy) * 0.5f32
+                    paint_stroke_curve(mut m, m.stroke_mid_x, m.stroke_mid_y, m.stroke_prev_x, m.stroke_prev_y, mid_x, mid_y, mode)
+                    m.stroke_mid_x = mid_x
+                    m.stroke_mid_y = mid_y
+                    m.stroke_prev_x = fx
+                    m.stroke_prev_y = fy
+                }
+                if m.ruler_cfg.kind == .Kaleidoscope && m.ruler_cfg.kaleidoscope_folds >= 2u32 {
+                    let folds: u32 = m.ruler_cfg.kaleidoscope_folds
+                    let step_a: f32 = 6.2831853f32 / folds.to_f32()
+                    let rcx: f32 = m.ruler_cfg.cx; let rcy: f32 = m.ruler_cfg.cy
+                    for k in 1u32..folds {
+                        let ang: f32 = step_a * k.to_f32()
+                        let ca: f32 = std.f32.cos(ang); let sa: f32 = std.f32.sin(ang)
+                        let kx: f32 = rcx + (fx - rcx) * ca - (fy - rcy) * sa
+                        let ky: f32 = rcy + (fx - rcx) * sa + (fy - rcy) * ca
+                        paint_stroke_curve_single(mut m, kx, ky, kx, ky, kx, ky, mode)
+                    }
+                }
+                m.brush_size = saved_sz
             }
             m.revision += 1u64
-            m.status = "Drawing at ${x}, ${y}"
+            m.status = if m.editing_mask { "Painting mask at ${x}, ${y}" } else { "Drawing at ${x}, ${y}" }
+        }
+        .LassoFill | .LassoEraser | .CopyPen => {
+            let n: u64 = m.lasso_pts_x.len()
+            let add_pt: bool = if n == 0u64 { true } else {
+                let pdx: i64 = x - m.lasso_pts_x[n - 1u64]
+                let pdy: i64 = y - m.lasso_pts_y[n - 1u64]
+                pdx * pdx + pdy * pdy >= 4i64
+            }
+            if add_pt {
+                m.lasso_pts_x.push(x)
+                m.lasso_pts_y.push(y)
+            }
+        }
+        .FrameDivider => {
+            m.comic_drag_x1 = x
+            m.comic_drag_y1 = y
+        }
+        .Smudge | .BlurBrush | .DodgeBurn | .Clone | .Healing => {
+            begin_edit_history(mut m, "${tool_name(m.tool)} stroke")
+            apply_retouch_dab(mut m, m.tool, x, y)
+            m.revision += 1u64
+            m.status = "${tool_name(m.tool)} at ${x}, ${y}"
         }
         .Move => {
             if m.xform_handle != .None {
@@ -3055,8 +4466,9 @@ fn apply_pointer_move(mut m: Model, x: i64, y: i64) {
             }
             m.shape_preview = CropRect { x: dx0.to_u32(), y: dy0.to_u32(), width: rw.to_u32(), height: rh.to_u32() }
             m.has_shape_preview = true
-            m.status = "${basic_shape_name(m.basic_shape)} ${rw} x ${rh}"
+            m.status = "${smart_shape_name(m.smart_shape)} ${rw} x ${rh}"
         },
+        .Pen => {},
         .Zoom => {
             let dx: i64 = x - m.drag_x
             if dx != 0i64 {
@@ -3234,32 +4646,16 @@ pub fn Model.try_open_bytes(mut m: Model, bytes: [u8], path: str) -> bool {
         match decode_vmpx(bytes, path) {
             .Ok(loaded) => {
                 let doc = loaded.document
+                let nlayers: u64 = doc.layers.len()
                 let hist: History = match loaded.history {
                     .Some(h) => h,
                     .None => History.init(doc.clone()),
                 }
-                let orig: Vec<u8> = Document.to_rgba(doc)
-                m.document = doc.clone()
-                m.history = hist
                 m.persona = .Photo
                 m.tool = .Brush
-                m.zoom = 1.0f32
-                m.pan_x = 0.0f32
-                m.pan_y = 0.0f32
-                m.selection_mask = SelectionMask.empty(doc.width, doc.height)
-                m.has_selection = false
-                m.has_crop = false
-                m.lasso_pts_x = []
-                m.lasso_pts_y = []
-                m.original_rgba = orig
+                m.editing_text = false
                 m.dialog = .None
-                if m.active_tab < m.tabs.len() {
-                    m.tabs[m.active_tab].title = tab_title_from_doc(doc, (m.active_tab + 1u64).to_u32())
-                }
-                sync_active_tab(mut m)
-                mark_dirty_full(mut m)
-                m.revision += 1u64
-                m.status = "Project opened (${doc.layers.len()} layers)"
+                open_new_tab_with_doc(mut m, move doc, move hist, "Project opened (${nlayers} layers)")
                 return true
             },
             .Err(err) => {
@@ -3271,36 +4667,57 @@ pub fn Model.try_open_bytes(mut m: Model, bytes: [u8], path: str) -> bool {
     let decoded = try { Document.decode_image(bytes)? } catch {
         EditError.OutOfBounds => { m.status = "Open failed: image exceeds size limit"; return false },
         EditError.EmptyDocument | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => {
+            // Pure-Blood uncompressed TIFF/DNG Bayer RAW decoder, with square raw-sensor fallback
+            if decode_dng_raw(bytes) is .Some((rw, rh, rgba)) {
+                let prof = ProfileInfo { status: .Assumed, name: "Linear RAW (sRGB)", source: "dng-bayer" }
+                let raw_doc = try { Document.from_rgba(rw, rh, move rgba, move prof)? } catch {
+                    EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => {
+                        m.status = "Open failed: DNG RAW size invalid"
+                        return false
+                    },
+                }
+                let saved_raw = Document.mark_saved(raw_doc.clone(), path)
+                let hist = History.init(saved_raw.clone())
+                m.persona = .Develop
+                m.tool = .Hand
+                m.editing_text = false
+                m.dialog = .None
+                open_new_tab_with_doc(mut m, move saved_raw, move hist, "Opened RAW DNG (${rw} x ${rh}) in Develop Persona")
+                return true
+            }
+            if path.ends_with(".raw") || path.ends_with(".dng") {
+                let side_f: f32 = std.f32.sqrt(bytes.len().to_f32())
+                let side: u32 = side_f.to_i64().to_u32()
+                if side >= 8u32 && side.to_u64() * side.to_u64() <= bytes.len() {
+                    let rgba: Vec<u8> = demosaic_bayer_rggb(bytes, side, side)
+                    let prof = ProfileInfo { status: .Assumed, name: "Linear RAW (sRGB)", source: "bayer-rggb" }
+                    let raw_doc = try { Document.from_rgba(side, side, move rgba, move prof)? } catch {
+                        EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => {
+                            m.status = "Open failed: RAW sensor size invalid"
+                            return false
+                        },
+                    }
+                    let saved_raw = Document.mark_saved(raw_doc.clone(), path)
+                    let hist = History.init(saved_raw.clone())
+                    m.persona = .Develop
+                    m.tool = .Hand
+                    m.editing_text = false
+                    m.dialog = .None
+                    open_new_tab_with_doc(mut m, move saved_raw, move hist, "Opened RAW sensor (${side} x ${side}) in Develop Persona")
+                    return true
+                }
+            }
             m.status = "Open failed: unsupported or malformed image"
             return false
         },
     }
     let doc = Document.mark_saved(decoded.clone(), path)
-    let dw: u32 = doc.width
-    let dh: u32 = doc.height
-    let title: str = tab_title_from_doc(doc, (m.active_tab + 1u64).to_u32())
-    let orig: Vec<u8> = Document.to_rgba(doc)
-    m.document = doc.clone()
-    m.history = History.init(doc)
+    let hist = History.init(doc.clone())
     m.persona = .Photo
     m.tool = .Brush
-    m.zoom = 1.0f32
-    m.pan_x = 0.0f32
-    m.pan_y = 0.0f32
-    m.selection_mask = SelectionMask.empty(dw, dh)
-    m.has_selection = false
-    m.has_crop = false
-    m.lasso_pts_x = []
-    m.lasso_pts_y = []
-    m.original_rgba = orig
+    m.editing_text = false
     m.dialog = .None
-    if m.active_tab < m.tabs.len() {
-        m.tabs[m.active_tab].title = title
-    }
-    sync_active_tab(mut m)
-    mark_dirty_full(mut m)
-    m.revision += 1u64
-    m.status = "Image opened"
+    open_new_tab_with_doc(mut m, move doc, move hist, "Image opened")
     true
 }
 
@@ -3310,6 +4727,16 @@ pub fn Model.encode_png_bytes(m: Model) -> Vec<u8> fails { EditError } {
 }
 
 pub fn Model.try_export_bytes(m: Model, fmt: ExportFormat, quality: u32) -> Result<Vec<u8>, str> {
+    if m.persona == .Export && m.slices.len() > 0u64 {
+        let sl = ExportSlice {
+            name: m.slices[0].name.clone(),
+            rect: m.slices[0].rect,
+            format: fmt,
+            scale_x: m.slices[0].scale_x,
+            enabled: m.slices[0].enabled,
+        }
+        return encode_export_slice(m.document, sl, quality)
+    }
     encode_image_format(m.document, fmt, quality)
 }
 
@@ -3359,15 +4786,58 @@ pub fn Model.encode_selection_png_bytes(m: Model) -> Result<Vec<u8>, str> {
 pub fn update(mut m: Model, move msg: Msg) {
     match msg {
         .Noop => {},
-        .SelectPersona(p) => { m.persona = p; m.status = "Persona selected" },
-        .SelectTool(t) => { m.tool = t; m.status = tool_name(t) },
+        .SelectPersona(p) => {
+            let prev_p: Persona = m.persona
+            m.persona = p
+            if prev_p == .Animation && p != .Animation {
+                m.anim_playing = false
+                m.anim_open = false
+            }
+            if prev_p == .Comic && p != .Comic && m.tool == .FrameDivider {
+                m.tool = .Brush
+            }
+            if p == .Liquify {
+                let idx: u64 = m.document.active_layer
+                if idx < m.document.layers.len() {
+                    m.liquify_orig_pixels = m.document.layers[idx].pixels.clone()
+                }
+            } else if p == .Comic {
+                if m.tool != .Brush && m.tool != .Eraser && m.tool != .Pen && m.tool != .Text && m.tool != .Shape && m.tool != .FrameDivider {
+                    m.tool = .FrameDivider
+                }
+            } else if p == .Animation {
+                m.anim_open = true
+                if m.anim_frames.len() == 0u64 {
+                    m.anim_frames.push(AnimFrame {
+                        label: "F1",
+                        layers: m.document.clone().layers,
+                        active_layer: m.document.active_layer,
+                    })
+                    m.anim_cur_frame = 0u64
+                }
+                if m.tool == .FrameDivider { m.tool = .Brush }
+            }
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = match p {
+                .Comic => "Comic Studio Persona",
+                .Animation => "Animation Studio Persona (${m.anim_frames.len()} frames, ${m.anim_fps} FPS)",
+                _ => "Persona selected",
+            }
+        },
+        .SelectTool(t) => {
+            if t != .Text { m.editing_text = false }
+            m.tool = t
+            m.status = tool_name(t)
+        },
         .ToggleTheme => {
             m.theme = match m.theme {
                 .VampixRed => .VampixLight,
                 .StudioBlue => .VampixLight,
-                .VampixLight => .VampixRed,
+                .VampixLight => .ClassicCs6,
+                .ClassicCs6 => .VampixRed,
             }
-            m.light_ui = m.theme == .VampixLight
+            m.light_ui = m.theme == .VampixLight || m.theme == .ClassicCs6
             m.backdrop_gray = if m.light_ui { 216u8 } else { 38u8 }
             m.status = "Theme: ${studio_theme_name(m.theme)}"
         },
@@ -3409,6 +4879,15 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.status = "Zoom ${(m.zoom * 100.0).to_i64()}%"
         },
         .Undo => {
+            if m.last_tile_diff is .Some(tdiff) {
+                let li: u64 = m.last_tile_diff_layer
+                if li < m.document.layers.len() && m.document.layers[li].width == tdiff.width && m.document.layers[li].height == tdiff.height {
+                    let n: u64 = m.document.layers[li].pixels.len()
+                    let dst = m.document.layers[li].pixels.slice_mut(0u64, n)
+                    apply_layer_tile_diff(tdiff, mut dst)
+                }
+                m.last_tile_diff = .None
+            }
             if History.undo(mut m.history) {
                 m.document = m.history.entries[m.history.cursor].document.clone()
                 mark_dirty_full(mut m)
@@ -3434,6 +4913,57 @@ pub fn update(mut m: Model, move msg: Msg) {
             mark_dirty_full(mut m)
             m.revision += 1u64
             m.status = "Layer added"
+        },
+        .CreateGroup => {
+            let cur = Model.document(m)
+            let changed = try { Document.create_group(move cur, m.document.active_layer)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Select a layer to group"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Create layer group", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Created layer group"
+        },
+        .UngroupActive => {
+            let active: u64 = m.document.active_layer
+            if active >= m.document.layers.len() { return }
+            let gid: u64 = m.document.layers[active].parent_group
+            let .Some(group_index) = Document.group_index(m.document, gid) else { m.status = "Active layer is not in a group"; return }
+            let cur = Model.document(m)
+            let changed = try { Document.ungroup(move cur, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Could not ungroup layers"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Ungroup layers", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Ungrouped layers"
+        },
+        .MoveLayerIntoGroup(source, group_index) => {
+            if source >= m.document.layers.len() || group_index >= m.document.layers.len() { return }
+            let target_gid: u64 = m.document.layers[group_index].group_id
+            if m.document.layers[source].parent_group == target_gid { return }
+            let cur = Model.document(m)
+            let changed = try { Document.move_layer_into_group(move cur, source, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Could not move layer into group"; return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Move layer into group", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Layer added to group"
+        },
+        .ToggleGroupCollapsed(index) => {
+            if index >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let changed = try { Document.toggle_group_collapsed(move cur, index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { return },
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Collapse layer group", changed)
+            m.revision += 1u64
+            m.status = if m.document.layers[index].collapsed { "Group collapsed" } else { "Group expanded" }
         },
         .DeleteLayer => {
             let cur = Model.document(m)
@@ -3515,6 +5045,29 @@ pub fn update(mut m: Model, move msg: Msg) {
             mark_dirty_full(mut m)
             m.revision += 1u64
         },
+        .SetLayerBlendMode(i, bm) => {
+            if i >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[i].blend_mode = bm
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Blend mode", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Blend: ${blend_mode_name(bm)}"
+        },
+        .UngroupGroup(gid) => {
+            let .Some(group_index) = Document.group_index(m.document, gid) else { return }
+            let cur = Model.document(m)
+            let changed = try { Document.ungroup(move cur, group_index)? } catch {
+                EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { return }
+            }
+            m.document = changed.clone()
+            History.commit(mut m.history, "Ungroup", changed)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Group removed"
+        },
         .SetBrushSize(size) => { m.brush_size = if size < 1u32 { 1u32 } else if size > 512u32 { 512u32 } else { size } },
         .SetBrushColor(r, g, b, a) => {
             m.brush_r = r; m.brush_g = g; m.brush_b = b; m.brush_a = a
@@ -3523,7 +5076,10 @@ pub fn update(mut m: Model, move msg: Msg) {
         .SetBrushOpacity(op) => { m.brush_opacity = if op < 1u8 { 1u8 } else { op } },
         .SetBrushFlow(fl) => { m.brush_flow = if fl < 1u8 { 1u8 } else { fl } },
         .SetBrushHardness(h) => { m.brush_hardness = if h > 100u8 { 100u8 } else { h } },
-        .SetBrushShape(s) => { m.brush_shape = s },
+        .SetBrushShape(s) => {
+            m.brush_shape = s
+            m.active_custom_brush = .None
+        },
         .ResizeDocument(w, h) => {
             let cur = Model.document(m)
             let changed = try { Document.resize_document(move cur, w, h)? } catch { EditError.EmptyDocument | EditError.OutOfBounds | EditError.InvalidCrop | EditError.InvalidSize | EditError.InvalidLayer | EditError.LastLayer | EditError.Unsupported => { m.status = "Invalid resize"; return } }
@@ -3614,7 +5170,10 @@ pub fn update(mut m: Model, move msg: Msg) {
             m.xform_orig_layer = .None
             match m.tool {
                 .Brush | .Eraser => {
-                    if m.brush_opacity < 255u8 && m.document.active_layer < m.document.layers.len() {
+                    m.ruler_anchor_x = x.to_f32()
+                    m.ruler_anchor_y = y.to_f32()
+                    stylus_begin(mut m.stylus_state, x.to_f32(), y.to_f32(), 1.0f32)
+                    if !m.selection_layer_mode && m.brush_opacity < 255u8 && m.document.active_layer < m.document.layers.len() {
                         let idx: u64 = m.document.active_layer
                         let npix: u64 = m.document.layers[idx].width.to_u64() * m.document.layers[idx].height.to_u64()
                         m.stroke_base = m.document.layers[idx].pixels.clone()
@@ -3622,6 +5181,18 @@ pub fn update(mut m: Model, move msg: Msg) {
                         m.stroke_use_mask = true
                     }
                     apply_pointer_move(mut m, x, y)
+                },
+                .LassoFill | .LassoEraser | .CopyPen => {
+                    m.lasso_pts_x = [x]
+                    m.lasso_pts_y = [y]
+                },
+                .FrameDivider => {
+                    if m.comic_panels.len() == 0u64 {
+                        m.comic_panels = [ComicPanel { x: 24u32, y: 24u32, w: if m.document.width > 48u32 { m.document.width - 48u32 } else { m.document.width }, h: if m.document.height > 48u32 { m.document.height - 48u32 } else { m.document.height } }]
+                    }
+                    m.comic_drag_preview = true
+                    m.comic_drag_x1 = x
+                    m.comic_drag_y1 = y
                 },
                 .Crop | .Marquee => { m.drag_x = x; m.drag_y = y; pointer_selection(mut m, x, y) },
                 .Lasso => {
@@ -3702,27 +5273,39 @@ pub fn update(mut m: Model, move msg: Msg) {
                     m.zoom_drag_start = m.zoom
                 },
                 .Text => {
-                    // Shape Text: if clicking inside an existing Shape layer, convert it into a Shape Text container!
+                    // 1. Clicking inside an existing vector Text layer re-opens it for live on-canvas editing.
+                    let hit_text: Option<u64> = .None
                     let hit_shape: Option<(u64, BasicShape)> = .None
                     let k: u64 = m.document.layers.len()
                     while k > 0u64 {
                         k -= 1u64
                         let l = m.document.layers[k]
-                        if l.visible && l.text_frame is .None {
+                        if l.visible {
                             let lx: i64 = x - l.offset_x.to_i64()
                             let ly: i64 = y - l.offset_y.to_i64()
                             if lx >= 0i64 && ly >= 0i64 && lx < l.width.to_i64() && ly < l.height.to_i64() {
+                                if l.text_frame is .Some(_) {
+                                    hit_text = .Some(k)
+                                    break
+                                }
                                 if l.name == "Shape: Circle" { hit_shape = .Some((k, .Circle)); break }
                                 if l.name == "Shape: Triangle" { hit_shape = .Some((k, .Triangle)); break }
                                 if l.name == "Shape: Square" { hit_shape = .Some((k, .Square)); break }
                             }
                         }
                     }
-                    if hit_shape is .Some((sidx, bshape)) {
+                    if hit_text is .Some(tidx) {
+                        m.document.active_layer = tidx
+                        m.editing_text = true
+                        m.has_text_frame_preview = false
+                        m.drag_active = false
+                        m.revision += 1u64
+                        m.status = "Editing text (type directly, Enter or Done to finish)"
+                    } else if hit_shape is .Some((sidx, bshape)) {
                         let sl = m.document.layers[sidx]
-                        let tf = make_text_frame_from_model(m, "Shape Text", sl.width, sl.height, .Some(bshape))
+                        let tf = make_text_frame_from_model(m, "", sl.width, sl.height, .Some(bshape))
                         let cur = Model.document(m)
-                        cur.layers[sidx] = render_text_frame_layer(tf, sl.offset_x, sl.offset_y)
+                        cur.layers[sidx] = render_text_frame_layer_with_font(tf, sl.offset_x, sl.offset_y, m.active_ttf)
                         cur.active_layer = sidx
                         cur.dirty = true
                         m.document = cur.clone()
@@ -3730,8 +5313,9 @@ pub fn update(mut m: Model, move msg: Msg) {
                         mark_dirty_full(mut m)
                         m.revision += 1u64
                         m.has_text_frame_preview = false
+                        m.editing_text = true
                         m.drag_active = false
-                        m.status = "Converted ${basic_shape_name(bshape)} to Shape Text"
+                        m.status = "Shape Text active (type directly, Enter or Done to finish)"
                     } else {
                         m.text_cursor_x = x.to_i32()
                         m.text_cursor_y = y.to_i32()
@@ -3742,10 +5326,40 @@ pub fn update(mut m: Model, move msg: Msg) {
                     }
                 },
                 .Shape => {
-                    m.drag_x = x
-                    m.drag_y = y
+                    let (sx, sy) = snap_coord_to_grid(x, y, m.grid_mode, m.grid_spacing, m.snap_to_grid)
+                    m.drag_x = sx
+                    m.drag_y = sy
                     m.has_shape_preview = true
-                    m.shape_preview = CropRect { x: max_i64(0i64, x).to_u32(), y: max_i64(0i64, y).to_u32(), width: 1u32, height: 1u32 }
+                    m.shape_preview = CropRect { x: max_i64(0i64, sx).to_u32(), y: max_i64(0i64, sy).to_u32(), width: 1u32, height: 1u32 }
+                },
+                .Pen => {
+                    let (px, py) = snap_coord_to_grid(x, y, m.grid_mode, m.grid_spacing, m.snap_to_grid)
+                    m.pen_pts_x.push(px)
+                    m.pen_pts_y.push(py)
+                    m.drag_active = false
+                    if m.pen_mode == .Line && m.pen_pts_x.len() >= 2u64 {
+                        update(mut m, .CommitPenCurve(false))
+                    } else {
+                        m.status = "Pen: ${m.pen_pts_x.len()} pts (Enter to commit)"
+                    }
+                },
+                .Smudge => {
+                    m.smudge_has_sample = false
+                    apply_pointer_move(mut m, x, y)
+                },
+                .Clone => {
+                    if m.mod_ctrl || !m.clone_has_src {
+                        m.clone_src_x = x
+                        m.clone_src_y = y
+                        m.clone_has_src = true
+                        m.drag_active = false
+                        m.status = "Clone source set at ${x}, ${y}"
+                    } else {
+                        apply_pointer_move(mut m, x, y)
+                    }
+                },
+                .BlurBrush | .DodgeBurn | .Healing => {
+                    apply_pointer_move(mut m, x, y)
                 },
             }
         },
@@ -3775,9 +5389,25 @@ pub fn update(mut m: Model, move msg: Msg) {
                         m.status = "Zoom ${(m.zoom * 100.0f32).to_i64()}%"
                     }
                 } else {
-                    apply_pointer_move(mut m, x, y)
+                    // Commit final high-quality bilinear transform on PointerUp (live drag used fast preview).
+                    if m.tool == .Move && m.xform_handle != .None && m.xform_handle != .Body && m.xform_handle != .ScaleText && !m.xform_target_marquee {
+                        m.drag_active = false
+                        apply_transform_drag(mut m, x, y)
+                        m.drag_active = true
+                    } else {
+                        apply_pointer_move(mut m, x, y)
+                    }
                 }
                 if m.stroke_pending {
+                    if m.stroke_use_mask && m.document.active_layer < m.document.layers.len() {
+                        let idx: u64 = m.document.active_layer
+                        let diff: LayerTileDiff = capture_layer_tile_diff(m.document.layers[idx].pixels.view_of(), m.stroke_base.view_of(), m.document.layers[idx].width, m.document.layers[idx].height)
+                        let db: u64 = tile_diff_bytes(diff)
+                        if db > 0u64 {
+                            m.last_tile_diff = .Some(diff)
+                            m.last_tile_diff_layer = idx
+                        }
+                    }
                     History.replace_current(mut m.history, m.document.clone())
                 }
                 if m.tool == .Marquee && m.has_selection {
@@ -3792,6 +5422,73 @@ pub fn update(mut m: Model, move msg: Msg) {
                         sync_selection_from_mask(mut m)
                         m.status = "Selection ${m.selection.width} x ${m.selection.height}"
                     }
+                } else if m.tool == .LassoFill || m.tool == .LassoEraser || m.tool == .CopyPen {
+                    if m.lasso_pts_x.len() >= 3u64 {
+                        let poly_mask: SelectionMask = SelectionMask.empty(m.document.width, m.document.height)
+                        SelectionMask.apply_polygon(mut poly_mask, .New, m.lasso_pts_x.view_of(), m.lasso_pts_y.view_of())
+                        let idx: u64 = m.document.active_layer
+                        if poly_mask.active && idx < m.document.layers.len() {
+                            let cur = Model.document(m)
+                            let l = cur.layers[idx].clone()
+                            let bx0: u32 = poly_mask.bounds.x; let by0: u32 = poly_mask.bounds.y
+                            let bx1: u32 = bx0 + poly_mask.bounds.width; let by1: u32 = by0 + poly_mask.bounds.height
+                            if m.tool == .CopyPen {
+                                let cw: u32 = poly_mask.bounds.width; let ch: u32 = poly_mask.bounds.height
+                                let copy_px: Vec<u8> = Vec.filled(cw.to_u64() * ch.to_u64() * 4u64, 0u8)
+                                for py in 0u32..ch {
+                                    let dy: i64 = (by0 + py).to_i64()
+                                    let ly: i64 = dy - l.offset_y.to_i64()
+                                    if ly < 0i64 || ly >= l.height.to_i64() { continue }
+                                    for px in 0u32..cw {
+                                        let dx: i64 = (bx0 + px).to_i64()
+                                        if SelectionMask.alpha_at(poly_mask, dx, dy) == 0u8 { continue }
+                                        let lx: i64 = dx - l.offset_x.to_i64()
+                                        if lx < 0i64 || lx >= l.width.to_i64() { continue }
+                                        let soff: u64 = (ly.to_u64() * l.width.to_u64() + lx.to_u64()) * 4u64
+                                        let doff: u64 = (py.to_u64() * cw.to_u64() + px.to_u64()) * 4u64
+                                        copy_px[doff] = l.pixels[soff]; copy_px[doff + 1u64] = l.pixels[soff + 1u64]
+                                        copy_px[doff + 2u64] = l.pixels[soff + 2u64]; copy_px[doff + 3u64] = l.pixels[soff + 3u64]
+                                    }
+                                }
+                                let cutout = Layer {
+                                    name: "Copy Pen Cutout",
+                                    visible: true, opacity: 255u8, width: cw, height: ch,
+                                    offset_x: bx0.to_i64().to_i32(), offset_y: by0.to_i64().to_i32(), pixels: copy_px,
+                                }
+                                cur = Document.push_layer_in_active_group(move cur, move cutout)
+                                m.document = cur.clone()
+                                History.commit(mut m.history, "Copy Pen", cur)
+                                m.status = "Copy Pen cutout created"
+                            } else {
+                                let erase_l: bool = m.tool == .LassoEraser
+                                for dy in by0..by1 {
+                                    let ly: i64 = dy.to_i64() - l.offset_y.to_i64()
+                                    if ly < 0i64 || ly >= l.height.to_i64() { continue }
+                                    for dx in bx0..bx1 {
+                                        if SelectionMask.alpha_at(poly_mask, dx.to_i64(), dy.to_i64()) == 0u8 { continue }
+                                        let lx: i64 = dx.to_i64() - l.offset_x.to_i64()
+                                        if lx < 0i64 || lx >= l.width.to_i64() { continue }
+                                        let off: u64 = (ly.to_u64() * l.width.to_u64() + lx.to_u64()) * 4u64
+                                        if erase_l {
+                                            cur.layers[idx].pixels[off] = 0u8; cur.layers[idx].pixels[off + 1u64] = 0u8
+                                            cur.layers[idx].pixels[off + 2u64] = 0u8; cur.layers[idx].pixels[off + 3u64] = 0u8
+                                        } else {
+                                            cur.layers[idx].pixels[off] = m.brush_r; cur.layers[idx].pixels[off + 1u64] = m.brush_g
+                                            cur.layers[idx].pixels[off + 2u64] = m.brush_b; cur.layers[idx].pixels[off + 3u64] = m.brush_a
+                                        }
+                                    }
+                                }
+                                cur.dirty = true
+                                m.document = cur.clone()
+                                History.commit(mut m.history, if erase_l { "Lasso Eraser" } else { "Lasso Fill" }, cur)
+                                m.status = if erase_l { "Lasso Eraser applied" } else { "Lasso Fill applied" }
+                            }
+                            mark_dirty_full(mut m)
+                            m.revision += 1u64
+                        }
+                    }
+                    m.lasso_pts_x = []
+                    m.lasso_pts_y = []
                 } else if m.tool == .Lasso && m.lasso_mode != .Polygonal {
                     if m.lasso_pts_x.len() >= 3u64 {
                         SelectionMask.ensure_size(mut m.selection_mask, m.document.width, m.document.height)
@@ -3804,37 +5501,67 @@ pub fn update(mut m: Model, move msg: Msg) {
                 } else if m.tool == .Text && m.has_text_frame_preview {
                     let tr: CropRect = m.text_frame_preview
                     m.has_text_frame_preview = false
-                    let bw: u32 = if tr.width < 24u32 { 240u32 } else { tr.width }
-                    let bh: u32 = if tr.height < 24u32 { 120u32 } else { tr.height }
-                    let tf = make_text_frame_from_model(m, "Vampix Frame Text", bw, bh, .None)
-                    let tlayer: Layer = render_text_frame_layer(tf, tr.x.to_i64().to_i32(), tr.y.to_i64().to_i32())
+                    let bw: u32 = if tr.width < 24u32 { 260u32 } else { tr.width }
+                    let bh: u32 = if tr.height < 24u32 { 100u32 } else { tr.height }
+                    let tf = make_text_frame_from_model(m, "", bw, bh, .None)
+                    let tlayer: Layer = render_text_frame_layer_with_font(tf, tr.x.to_i64().to_i32(), tr.y.to_i64().to_i32(), m.active_ttf)
                     let cur = Model.document(m)
-                    cur.layers.push(tlayer)
-                    cur.active_layer = cur.layers.len() - 1u64
-                    cur.dirty = true
+                    cur = Document.push_layer_in_active_group(move cur, move tlayer)
                     m.document = cur.clone()
-                    History.commit(mut m.history, "Add text frame", cur)
+                    History.commit(mut m.history, "Add text layer", cur)
                     mark_dirty_full(mut m)
                     m.revision += 1u64
-                    m.status = "Text frame ${bw} x ${bh} created"
+                    m.editing_text = true
+                    m.status = "Vector text layer ready (type directly, Enter or Done to finish)"
+                } else if m.tool == .Move && m.has_selection && (m.xform_handle == .Body || m.xform_handle == .None) {
+                    SelectionMask.clear(mut m.selection_mask)
+                    m.has_selection = false
+                    mark_dirty_full(mut m)
+                    m.revision += 1u64
+                    m.status = "Moved and cleared selection"
                 } else if m.tool == .Shape && m.has_shape_preview {
                     let sr: CropRect = m.shape_preview
                     m.has_shape_preview = false
                     if sr.width >= 3u32 && sr.height >= 3u32 {
-                        let slayer: Layer = rasterize_shape_layer(m.basic_shape, sr, m.shape_filled, m.shape_stroke_w, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+                        let use_basic: bool = (m.smart_shape == .Rectangle && m.basic_shape == .Square)
+                            || (m.smart_shape == .Ellipse && m.basic_shape == .Circle)
+                            || (m.smart_shape == .Triangle && m.basic_shape == .Triangle)
+                        let slayer: Layer = if use_basic {
+                            rasterize_shape_layer(m.basic_shape, sr, m.shape_filled, m.shape_stroke_w, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+                        } else {
+                            rasterize_smart_shape_layer(m.smart_shape, sr, m.shape_filled, m.shape_stroke_w, m.shape_points, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+                        }
                         let cur = Model.document(m)
-                        cur.layers.push(slayer)
-                        cur.active_layer = cur.layers.len() - 1u64
-                        cur.dirty = true
+                        cur = Document.push_layer_in_active_group(move cur, move slayer)
                         m.document = cur.clone()
                         History.commit(mut m.history, "Add shape", cur)
                         mark_dirty_full(mut m)
                         m.revision += 1u64
-                        m.status = "Added ${basic_shape_name(m.basic_shape)} (${sr.width} x ${sr.height})"
+                        m.status = "Added ${smart_shape_name(m.smart_shape)} (${sr.width} x ${sr.height})"
                     }
                 } else if m.tool == .Gradient && m.grad_preview {
                     m.grad_preview = false
                     apply_gradient_fill(mut m, m.grad_start_x, m.grad_start_y, x, y)
+                } else if m.tool == .FrameDivider && m.comic_drag_preview {
+                    m.comic_drag_preview = false
+                    let sliced: Vec<ComicPanel> = slice_comic_panels(m.comic_panels.view_of(), m.drag_x, m.drag_y, x, y, m.comic_gutter)
+                    if sliced.len() > m.comic_panels.len() {
+                        m.comic_panels = sliced
+                        let (flayer, pmask) = render_comic_frame_layer(m.comic_panels.view_of(), m.document.width, m.document.height, m.comic_border_w, m.brush_r, m.brush_g, m.brush_b)
+                        let cur = Model.document(m)
+                        if cur.active_layer < cur.layers.len() {
+                            cur.layers[cur.active_layer].mask = .Some(pmask)
+                            cur.layers[cur.active_layer].mask_enabled = true
+                        }
+                        cur = Document.push_layer_in_active_group(move cur, move flayer)
+                        m.document = cur.clone()
+                        History.commit(mut m.history, "Slice comic panel", cur)
+                        mark_dirty_full(mut m)
+                        m.revision += 1u64
+                        m.status = "Sliced comic panels (${m.comic_panels.len()} panels + panel mask)"
+                    } else {
+                        m.status = "Drag across a panel to slice it"
+                    }
                 } else if m.tool == .Crop && m.has_crop {
                     if m.crop.width < 4u32 || m.crop.height < 4u32 {
                         m.has_crop = false
@@ -4018,10 +5745,12 @@ pub fn update(mut m: Model, move msg: Msg) {
                     let w: u32 = m.dialog_w
                     let h: u32 = m.dialog_h
                     let dpi: u32 = m.dialog_dpi
-                    if install_document(mut m, w, h, "New document") {
-                        m.document.dpi = dpi
-                        History.replace_current(mut m.history, m.document.clone())
-                        m.status = "New ${w} x ${h} px (${dpi} DPI)"
+                    if w >= 1u32 && h >= 1u32 && w <= MAX_DOC_DIM && h <= MAX_DOC_DIM && w.to_u64() * h.to_u64() <= MAX_DOC_PIXELS {
+                        let doc = Document.blank(w, h)
+                        doc.dpi = dpi
+                        let hist = History.init(doc.clone())
+                        m.editing_text = false
+                        open_new_tab_with_doc(mut m, move doc, move hist, "New ${w} x ${h} px (${dpi} DPI)")
                     } else {
                         m.status = "Invalid document size"
                     }
@@ -4068,7 +5797,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                     m.dialog = .None
                     m.status = "Layer scaled to ${w} x ${h}"
                 },
-                .ExportDocument | .ConfirmDiscard | .RefineSelection | .Preferences => { m.dialog = .None },
+                .ExportDocument | .ConfirmDiscard | .RefineSelection | .Preferences | .LayerFxDialog => { m.dialog = .None },
             }
         },
         .OpenExportDialog => { m.dialog = .ExportDocument },
@@ -4163,9 +5892,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 pixels: decoded.pixels,
             }
             let cur = Model.document(m)
-            cur.layers.push(pasted)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move pasted)
             m.document = cur.clone()
             History.commit(mut m.history, "Paste layer", cur)
             mark_dirty_full(mut m)
@@ -4189,9 +5916,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                 pixels: decoded.pixels,
             }
             let cur = Model.document(m)
-            cur.layers.push(pasted)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move pasted)
             m.document = cur.clone()
             History.commit(mut m.history, "Paste selection", cur)
             mark_dirty_full(mut m)
@@ -4255,6 +5980,94 @@ pub fn update(mut m: Model, move msg: Msg) {
             mark_dirty_full(mut m)
             m.revision += 1u64
             m.status = if sel_active { "Cut selection" } else { "Cut active layer" }
+        },
+        .DeleteSelection => {
+            if !m.has_selection { return }
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let lw: i64 = m.document.layers[idx].width.to_i64()
+            let lh: i64 = m.document.layers[idx].height.to_i64()
+            let lox: i64 = m.document.layers[idx].offset_x.to_i64()
+            let loy: i64 = m.document.layers[idx].offset_y.to_i64()
+            let lw_u: u64 = m.document.layers[idx].width.to_u64()
+            let cur = Model.document(m)
+            for py in 0i64..lh {
+                let dy: i64 = py + loy
+                let row: u64 = py.to_u64() * lw_u
+                for px in 0i64..lw {
+                    let dx: i64 = px + lox
+                    let ma: u8 = SelectionMask.alpha_at(m.selection_mask, dx, dy)
+                    if ma == 0u8 { continue }
+                    let off: u64 = (row + px.to_u64()) * 4u64
+                    if ma == 255u8 {
+                        cur.layers[idx].pixels[off] = 0u8
+                        cur.layers[idx].pixels[off + 1u64] = 0u8
+                        cur.layers[idx].pixels[off + 2u64] = 0u8
+                        cur.layers[idx].pixels[off + 3u64] = 0u8
+                    } else {
+                        let rem: u32 = 255u32 - ma.to_u32()
+                        cur.layers[idx].pixels[off + 3u64] = ((cur.layers[idx].pixels[off + 3u64].to_u32() * rem + 127u32) / 255u32).to_u8()
+                    }
+                }
+            }
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Delete selection", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Deleted selection"
+        },
+        .FinishTextEdit => {
+            m.editing_text = false
+            m.status = "Finished editing text"
+        },
+        .TextTypeChar(ch) => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() {
+                if m.document.layers[idx].text_frame is .Some(tf) {
+                    let next_s: str = append_utf8_char(tf.content, ch)
+                    let next_tf = make_text_frame_from_model(m, next_s, tf.box_w, tf.box_h, tf.shape_clip)
+                    let ox: i32 = m.document.layers[idx].offset_x
+                    let oy: i32 = m.document.layers[idx].offset_y
+                    m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox, oy, m.active_ttf)
+                    m.document.dirty = true
+                    History.replace_current(mut m.history, m.document.clone())
+                    mark_dirty_full(mut m)
+                    m.revision += 1u64
+                }
+            }
+        },
+        .TextBackspace => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() {
+                if m.document.layers[idx].text_frame is .Some(tf) {
+                    let next_s: str = pop_last_utf8_char(tf.content)
+                    let next_tf = make_text_frame_from_model(m, next_s, tf.box_w, tf.box_h, tf.shape_clip)
+                    let ox: i32 = m.document.layers[idx].offset_x
+                    let oy: i32 = m.document.layers[idx].offset_y
+                    m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox, oy, m.active_ttf)
+                    m.document.dirty = true
+                    History.replace_current(mut m.history, m.document.clone())
+                    mark_dirty_full(mut m)
+                    m.revision += 1u64
+                }
+            }
+        },
+        .TextNewline => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() {
+                if m.document.layers[idx].text_frame is .Some(tf) {
+                    let next_s: str = append_utf8_char(tf.content, 10u32)
+                    let next_tf = make_text_frame_from_model(m, next_s, tf.box_w, tf.box_h, tf.shape_clip)
+                    let ox: i32 = m.document.layers[idx].offset_x
+                    let oy: i32 = m.document.layers[idx].offset_y
+                    m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox, oy, m.active_ttf)
+                    m.document.dirty = true
+                    History.replace_current(mut m.history, m.document.clone())
+                    mark_dirty_full(mut m)
+                    m.revision += 1u64
+                }
+            }
         },
         .SetFillTolerance(t) => {
             m.fill_tolerance = if t > 100u8 { 100u8 } else { t }
@@ -4403,7 +6216,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                         }
                     }
                     let cur = Model.document(m)
-                    cur.layers.push(Layer {
+                    let refined_layer = Layer {
                         name: "Refined Selection",
                         visible: true,
                         opacity: 255u8,
@@ -4412,9 +6225,8 @@ pub fn update(mut m: Model, move msg: Msg) {
                         offset_x: 0i32,
                         offset_y: 0i32,
                         pixels,
-                    })
-                    cur.active_layer = cur.layers.len() - 1u64
-                    cur.dirty = true
+                    }
+                    cur = Document.push_layer_in_active_group(move cur, move refined_layer)
                     m.document = cur.clone()
                     History.commit(mut m.history, "New layer from selection", cur)
                     mark_dirty_full(mut m)
@@ -4505,7 +6317,7 @@ pub fn update(mut m: Model, move msg: Msg) {
         },
         .SetTheme(t) => {
             m.theme = t
-            m.light_ui = t == .VampixLight
+            m.light_ui = t == .VampixLight || t == .ClassicCs6
             m.backdrop_gray = if m.light_ui { 216u8 } else { 38u8 }
             m.status = "Theme: ${studio_theme_name(t)}"
         },
@@ -4549,7 +6361,12 @@ pub fn update(mut m: Model, move msg: Msg) {
         .ToggleTextItalic => { m.text_italic = !m.text_italic; rerender_active_text_frame(mut m) },
         .ToggleTextUnderline => { m.text_underline = !m.text_underline; rerender_active_text_frame(mut m) },
         .ToggleTextStrike => { m.text_strike = !m.text_strike; rerender_active_text_frame(mut m) },
-        .SetFontFamily(fam) => { m.text_family = fam; rerender_active_text_frame(mut m) },
+        .SetFontFamily(fam) => {
+            m.text_family = fam
+            m.active_ttf = .None
+            m.active_font_name = "Built-in ${font_family_name(fam)}"
+            rerender_active_text_frame(mut m)
+        },
         .SetTextVarAxes(wt, wd, sl) => {
             m.text_var_weight = if wt < 100u32 { 100u32 } else if wt > 900u32 { 900u32 } else { wt }
             m.text_var_width = if wd < 75u32 { 75u32 } else if wd > 125u32 { 125u32 } else { wd }
@@ -4581,7 +6398,7 @@ pub fn update(mut m: Model, move msg: Msg) {
                     next_tf.content = txt
                     let ox: i32 = m.document.layers[idx].offset_x
                     let oy: i32 = m.document.layers[idx].offset_y
-                    m.document.layers[idx] = render_text_frame_layer(next_tf, ox, oy)
+                    m.document.layers[idx] = render_text_frame_layer_with_font(next_tf, ox, oy, m.active_ttf)
                     m.document.dirty = true
                     mark_dirty_full(mut m)
                     m.revision += 1u64
@@ -4594,19 +6411,1244 @@ pub fn update(mut m: Model, move msg: Msg) {
                 return
             }
             let tf = make_text_frame_from_model(m, txt, 260u32, 120u32, .None)
-            let tlayer: Layer = render_text_frame_layer(tf, m.text_cursor_x, m.text_cursor_y)
+            let tlayer: Layer = render_text_frame_layer_with_font(tf, m.text_cursor_x, m.text_cursor_y, m.active_ttf)
             let cur = Model.document(m)
-            cur.layers.push(tlayer)
-            cur.active_layer = cur.layers.len() - 1u64
-            cur.dirty = true
+            cur = Document.push_layer_in_active_group(move cur, move tlayer)
             m.document = cur.clone()
             History.commit(mut m.history, "Add text frame", cur)
             mark_dirty_full(mut m)
             m.revision += 1u64
             m.status = "Text frame placed at ${m.text_cursor_x}, ${m.text_cursor_y}"
         },
-        .SetBasicShape(s) => { m.basic_shape = s; m.status = "Shape: ${basic_shape_name(s)}" },
+        .SetBasicShape(s) => {
+            m.basic_shape = s
+            m.smart_shape = match s {
+                .Square => .Rectangle,
+                .Circle => .Ellipse,
+                .Triangle => .Triangle,
+            }
+            m.status = "Shape: ${basic_shape_name(s)}"
+        },
         .ToggleShapeFilled => { m.shape_filled = !m.shape_filled },
         .SetShapeStrokeWidth(sw) => { m.shape_stroke_w = if sw < 1u32 { 1u32 } else if sw > 64u32 { 64u32 } else { sw } },
+        .SetActiveBlendMode(bm) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[idx].blend_mode = bm
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Blend mode", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Blend: ${blend_mode_name(bm)}"
+        },
+        .StepActiveBlendMode(delta) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let next_bm: BlendMode = blend_mode_step(m.document.layers[idx].blend_mode, delta)
+            let cur = Model.document(m)
+            cur.layers[idx].blend_mode = next_bm
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Blend mode", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Blend: ${blend_mode_name(next_bm)}"
+        },
+        .ToggleLayerLocked(i) => {
+            if i >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[i].locked = !cur.layers[i].locked
+            let is_lk: bool = cur.layers[i].locked
+            m.document = cur.clone()
+            History.commit(mut m.history, if is_lk { "Lock layer" } else { "Unlock layer" }, cur)
+            m.revision += 1u64
+            m.status = if is_lk { "Layer locked" } else { "Layer unlocked" }
+        },
+        .CopyLayer(i) => {
+            if i >= m.document.layers.len() { return }
+            m.copied_layer = .Some(m.document.layers[i].clone())
+            m.status = "Copied layer: ${m.document.layers[i].name}"
+        },
+        .CutLayer(i) => {
+            if i >= m.document.layers.len() { return }
+            m.copied_layer = .Some(m.document.layers[i].clone())
+            if m.document.layers.len() <= 1u64 {
+                m.status = "Copied layer (cannot delete last layer)"
+                return
+            }
+            let cur = Model.document(m)
+            let out: Vec<Layer> = []
+            for k in 0u64..cur.layers.len() {
+                if k != i { out.push(cur.layers[k].clone()) }
+            }
+            cur.layers = out
+            cur.active_layer = if i >= cur.layers.len() { cur.layers.len() - 1u64 } else { i }
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Cut layer", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Cut layer"
+        },
+        .PasteCopiedLayer => {
+            if m.copied_layer is .Some(cl) {
+                let cur = Model.document(m)
+                let pasted = cl.clone()
+                pasted.name = "${cl.name} (Copy)"
+                pasted.locked = false
+                cur.layers.push(pasted)
+                cur.active_layer = cur.layers.len() - 1u64
+                cur.dirty = true
+                m.document = cur.clone()
+                History.commit(mut m.history, "Paste layer", cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+                m.status = "Pasted layer"
+            } else {
+                m.status = "No copied layer to paste"
+            }
+        },
+        .MergeLayerDown(i) => {
+            if i == 0u64 || i >= m.document.layers.len() {
+                m.status = "No bottom layer to fuse with"
+                return
+            }
+            let cur = Model.document(m)
+            let pair = Document {
+                width: cur.width,
+                height: cur.height,
+                dpi: cur.dpi,
+                layers: [cur.layers[i - 1u64].clone(), cur.layers[i].clone()],
+                active_layer: 1u64,
+                profile: cur.profile.clone(),
+                dirty: true,
+                source_path: cur.source_path.clone(),
+            }
+            let merged_px: Vec<u8> = Document.to_rgba(pair)
+            let fused = Layer {
+                name: cur.layers[i - 1u64].name.clone(),
+                visible: true,
+                opacity: 255u8,
+                width: cur.width,
+                height: cur.height,
+                offset_x: 0i32,
+                offset_y: 0i32,
+                pixels: merged_px,
+                parent_group: cur.layers[i - 1u64].parent_group,
+            }
+            let out: Vec<Layer> = []
+            for k in 0u64..cur.layers.len() {
+                if k == i - 1u64 { out.push(fused.clone()) }
+                else if k != i { out.push(cur.layers[k].clone()) }
+            }
+            cur.layers = out
+            cur.active_layer = i - 1u64
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Fuse with bottom layer", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Fused with bottom layer"
+        },
+        .MergeLayerUp(i) => {
+            if i + 1u64 >= m.document.layers.len() {
+                m.status = "No top layer to fuse with"
+                return
+            }
+            let cur = Model.document(m)
+            let pair = Document {
+                width: cur.width,
+                height: cur.height,
+                dpi: cur.dpi,
+                layers: [cur.layers[i].clone(), cur.layers[i + 1u64].clone()],
+                active_layer: 1u64,
+                profile: cur.profile.clone(),
+                dirty: true,
+                source_path: cur.source_path.clone(),
+            }
+            let merged_px: Vec<u8> = Document.to_rgba(pair)
+            let fused = Layer {
+                name: cur.layers[i].name.clone(),
+                visible: true,
+                opacity: 255u8,
+                width: cur.width,
+                height: cur.height,
+                offset_x: 0i32,
+                offset_y: 0i32,
+                pixels: merged_px,
+                parent_group: cur.layers[i].parent_group,
+            }
+            let out: Vec<Layer> = []
+            for k in 0u64..cur.layers.len() {
+                if k == i { out.push(fused.clone()) }
+                else if k != i + 1u64 { out.push(cur.layers[k].clone()) }
+            }
+            cur.layers = out
+            cur.active_layer = i
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Fuse with top layer", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Fused with top layer"
+        },
+        .FlattenAllLayers => {
+            let cur = Model.document(m)
+            let flat_px: Vec<u8> = Document.to_rgba(cur.clone())
+            let flat = Layer {
+                name: "Merged",
+                visible: true,
+                opacity: 255u8,
+                width: cur.width,
+                height: cur.height,
+                offset_x: 0i32,
+                offset_y: 0i32,
+                pixels: flat_px,
+            }
+            cur.layers = [flat]
+            cur.active_layer = 0u64
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Fuse all layers", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Fused all layers"
+        },
+        .MakeLayerMask(i) => {
+            if i >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let src_l = cur.layers[i].clone()
+            let target_idx: u64 = if i > 0u64 { i - 1u64 } else { i }
+            let tw: u32 = cur.layers[target_idx].width
+            let th: u32 = cur.layers[target_idx].height
+            let mdata: Vec<u8> = Vec.filled(tw.to_u64() * th.to_u64(), 0u8)
+            for y in 0u32..th {
+                let sy: i64 = y.to_i64() + cur.layers[target_idx].offset_y.to_i64() - src_l.offset_y.to_i64()
+                if sy < 0i64 || sy >= src_l.height.to_i64() { continue }
+                for x in 0u32..tw {
+                    let sx: i64 = x.to_i64() + cur.layers[target_idx].offset_x.to_i64() - src_l.offset_x.to_i64()
+                    if sx < 0i64 || sx >= src_l.width.to_i64() { continue }
+                    let soff: u64 = (sy.to_u64() * src_l.width.to_u64() + sx.to_u64()) * 4u64
+                    let lum: u32 = (src_l.pixels[soff].to_u32() * 77u32 + src_l.pixels[soff + 1u64].to_u32() * 150u32 + src_l.pixels[soff + 2u64].to_u32() * 29u32) >> 8u32
+                    let a: u32 = src_l.pixels[soff + 3u64].to_u32()
+                    mdata[y.to_u64() * tw.to_u64() + x.to_u64()] = ((lum * a + 127u32) / 255u32).to_u8()
+                }
+            }
+            cur.layers[target_idx].mask = .Some(mdata)
+            cur.layers[target_idx].mask_enabled = true
+            if i > 0u64 && cur.layers.len() > 1u64 {
+                let out: Vec<Layer> = []
+                for k in 0u64..cur.layers.len() {
+                    if k != i { out.push(cur.layers[k].clone()) }
+                }
+                cur.layers = out
+                cur.active_layer = target_idx
+            }
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Make layer a mask", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Converted layer to raster mask"
+        },
+        .AddRasterMask => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let npix: u64 = cur.layers[idx].width.to_u64() * cur.layers[idx].height.to_u64()
+            cur.layers[idx].mask = .Some(Vec.filled(npix, 255u8))
+            cur.layers[idx].mask_enabled = true
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Add raster mask", cur)
+            m.editing_mask = true
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Raster mask added (painting mask)"
+        },
+        .RemoveRasterMask => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            if m.document.layers[idx].mask is .None {
+                m.editing_mask = false
+                m.status = "Active layer has no raster mask"
+                return
+            }
+            let cur = Model.document(m)
+            cur.layers[idx].mask = .None
+            cur.layers[idx].mask_enabled = false
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Remove raster mask", cur)
+            m.editing_mask = false
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Raster mask removed"
+        },
+        .ToggleEditMask => {
+            if Model.active_has_mask(m) {
+                m.editing_mask = !m.editing_mask
+                m.status = if m.editing_mask { "Editing layer mask" } else { "Editing layer pixels" }
+            } else {
+                m.editing_mask = false
+                m.status = "Add a raster mask first"
+            }
+        },
+        .ToggleClipToBelow => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[idx].clip_to_below = !cur.layers[idx].clip_to_below
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Clipping mask", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.document.layers[idx].clip_to_below { "Clipped to layer below" } else { "Unclipped" }
+        },
+        .OpenLayerFxDialog => { m.dialog = .LayerFxDialog },
+        .SetLayerFx(fx) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            cur.layers[idx].fx = fx
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "Layer FX", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Updated Layer FX"
+        },
+        .AddAdjustmentLayer(kind) => {
+            if m.macro_recording { m.macro_steps.push(.AddAdjustment(kind)) }
+            let cur = Model.document(m)
+            let adj_layer = Layer {
+                name: "Adj: ${adjustment_name(kind)}",
+                visible: true,
+                opacity: 255u8,
+                width: cur.width,
+                height: cur.height,
+                offset_x: 0i32,
+                offset_y: 0i32,
+                pixels: [],
+                kind: .Adjustment,
+                adjustment: .Some(default_adjustment(kind)),
+            }
+            cur = Document.push_layer_in_active_group(move cur, move adj_layer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Add ${adjustment_name(kind)}", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Added ${adjustment_name(kind)} adjustment"
+        },
+        .UpdateActiveAdjustment(p1, p2, p3) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            if m.document.layers[idx].adjustment is .Some(old_adj) {
+                let cur = Model.document(m)
+                cur.layers[idx].adjustment = .Some(AdjustmentParams { kind: old_adj.kind, p1, p2, p3 })
+                cur.dirty = true
+                m.document = cur.clone()
+                History.replace_current(mut m.history, cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+            }
+        },
+        .AddLiveFilterLayer(kind) => {
+            if m.macro_recording { m.macro_steps.push(.AddLiveFilter(kind)) }
+            let cur = Model.document(m)
+            let flt_layer = Layer {
+                name: "Live: ${filter_name(kind)}",
+                visible: true,
+                opacity: 255u8,
+                width: cur.width,
+                height: cur.height,
+                offset_x: 0i32,
+                offset_y: 0i32,
+                pixels: [],
+                kind: .LiveFilter,
+                live_filter: .Some(default_filter(kind)),
+            }
+            cur = Document.push_layer_in_active_group(move cur, move flt_layer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Add ${filter_name(kind)}", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Added live ${filter_name(kind)}"
+        },
+        .ApplyDestructiveFilter(kind) => {
+            if m.macro_recording { m.macro_steps.push(.ApplyFilter(kind)) }
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let lw: u32 = cur.layers[idx].width
+            let lh: u32 = cur.layers[idx].height
+            let n: u64 = cur.layers[idx].pixels.len()
+            if n == lw.to_u64() * lh.to_u64() * 4u64 && n > 0u64 {
+                let s = cur.layers[idx].pixels.slice_mut(0u64, n)
+                apply_filter_rgba(default_filter(kind), mut s, lw, lh, 255u8)
+                cur.dirty = true
+                m.document = cur.clone()
+                History.commit(mut m.history, "Filter ${filter_name(kind)}", cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+                m.status = "Applied ${filter_name(kind)}"
+            }
+        },
+        .UpdateActiveFilter(radius, amount, angle) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            if m.document.layers[idx].live_filter is .Some(old_f) {
+                let cur = Model.document(m)
+                cur.layers[idx].live_filter = .Some(FilterParams { kind: old_f.kind, radius, amount, angle })
+                cur.dirty = true
+                m.document = cur.clone()
+                History.replace_current(mut m.history, cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+            }
+        },
+        .ApplyFrequencySeparation => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let cur = Model.document(m)
+            let src_layer = cur.layers[idx].clone()
+            let lw: u32 = src_layer.width
+            let lh: u32 = src_layer.height
+            let total: u64 = src_layer.pixels.len()
+            if total == 0u64 || total != lw.to_u64() * lh.to_u64() * 4u64 { return }
+            let low_pix: Vec<u8> = src_layer.pixels.clone()
+            let ls = low_pix.slice_mut(0u64, total)
+            apply_separable_box_blur_rgba(mut ls, lw, lh, 3u32)
+            let high_pix: Vec<u8> = Vec.filled(total, 0u8)
+            for p in 0u64..(lw.to_u64() * lh.to_u64()) {
+                let off: u64 = p * 4u64
+                for c in 0u64..3u64 {
+                    let diff: i64 = (src_layer.pixels[off + c].to_i64() - low_pix[off + c].to_i64()) / 2i64 + 128i64
+                    high_pix[off + c] = if diff < 0i64 { 0u8 } else if diff > 255i64 { 255u8 } else { diff.to_u8() }
+                }
+                high_pix[off + 3u64] = src_layer.pixels[off + 3u64]
+            }
+            let low_layer = Layer {
+                name: "${src_layer.name} (Low Freq)",
+                visible: true,
+                opacity: 255u8,
+                width: lw,
+                height: lh,
+                offset_x: src_layer.offset_x,
+                offset_y: src_layer.offset_y,
+                pixels: low_pix,
+            }
+            let high_layer = Layer {
+                name: "${src_layer.name} (High Freq)",
+                visible: true,
+                opacity: 255u8,
+                width: lw,
+                height: lh,
+                offset_x: src_layer.offset_x,
+                offset_y: src_layer.offset_y,
+                pixels: high_pix,
+                blend_mode: .LinearLight,
+            }
+            cur = Document.push_layer_in_active_group(move cur, move low_layer)
+            cur = Document.push_layer_in_active_group(move cur, move high_layer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Frequency Separation", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Created Low & High Frequency layers"
+        },
+        .SetSymmetry(s) => { m.symmetry = s; m.status = "Symmetry: ${symmetry_mode_name(s)}" },
+        .SetStabilizer(s) => { m.stabilizer = s; m.status = "Stabilizer: ${stabilizer_mode_name(s)}" },
+        .SetDodgeMode(dm) => { m.dodge_mode = dm; m.status = "Retouch: ${dodge_burn_mode_name(dm)}" },
+        .SetBitDepth(bd) => { m.bit_depth = bd; m.status = "Color depth: ${bit_depth_name(bd)}" },
+        .SetSmartShape(sh) => {
+            m.smart_shape = sh
+            match sh {
+                .Rectangle => { m.basic_shape = .Square },
+                .Ellipse => { m.basic_shape = .Circle },
+                .Triangle => { m.basic_shape = .Triangle },
+                _ => {},
+            }
+            m.status = "Shape: ${smart_shape_name(sh)}"
+        },
+        .StepSmartShape(d) => {
+            let next_sh: SmartShapeKind = smart_shape_step(m.smart_shape, d)
+            m.smart_shape = next_sh
+            m.status = "Shape: ${smart_shape_name(next_sh)}"
+        },
+        .SetShapePoints(pts) => {
+            m.shape_points = if pts < 3u32 { 3u32 } else if pts > 24u32 { 24u32 } else { pts }
+        },
+        .SetPenMode(pm) => { m.pen_mode = pm; m.status = "Pen mode: ${pen_mode_name(pm)}" },
+        .CommitPenCurve(closed) => {
+            if rasterize_pen_curve_layer(m.pen_pts_x.view_of(), m.pen_pts_y.view_of(), m.pen_mode, closed, m.pen_stroke_w, m.brush_r, m.brush_g, m.brush_b, m.brush_a) is .Some(vlayer) {
+                let cur = Model.document(m)
+                cur = Document.push_layer_in_active_group(move cur, move vlayer)
+                m.document = cur.clone()
+                History.commit(mut m.history, "Vector curve", cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+                m.status = "Committed vector curve"
+            }
+            m.pen_pts_x = []
+            m.pen_pts_y = []
+        },
+        .ClearPenCurve => {
+            m.pen_pts_x = []
+            m.pen_pts_y = []
+            m.status = "Pen path cleared"
+        },
+        .SetGridMode(gm) => {
+            m.grid_mode = gm
+            m.status = grid_mode_name(gm)
+        },
+        .ToggleSnapToGrid => {
+            m.snap_to_grid = !m.snap_to_grid
+            m.status = if m.snap_to_grid { "Snap to grid ON" } else { "Snap to grid OFF" }
+        },
+        .SetLiquifyBrush(lb) => { m.liquify_brush = lb; m.status = "Liquify: ${liquify_brush_name(lb)}" },
+        .SetLiquifyRadius(r) => { m.liquify_radius = if r < 8u32 { 8u32 } else if r > 200u32 { 200u32 } else { r } },
+        .ToggleLiquifyMesh => { m.liquify_show_mesh = !m.liquify_show_mesh },
+        .ResetLiquify => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() && m.liquify_orig_pixels.len() == m.document.layers[idx].pixels.len() {
+                let cur = Model.document(m)
+                cur.layers[idx].pixels = m.liquify_orig_pixels.clone()
+                cur.dirty = true
+                m.document = cur.clone()
+                History.commit(mut m.history, "Reset Liquify", cur)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+                m.status = "Liquify mesh reset"
+            }
+        },
+        .SetDevelopExposure(v) => {
+            m.develop.exposure = if v < -3.0f32 { -3.0f32 } else if v > 3.0f32 { 3.0f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .SetDevelopContrast(v) => {
+            m.develop.contrast = if v < -1.0f32 { -1.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .SetDevelopTemp(v) => {
+            m.develop.temperature = if v < -1.0f32 { -1.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .SetDevelopSaturation(v) => {
+            m.develop.saturation = if v < -1.0f32 { -1.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .ToggleDevelopClipping => {
+            m.develop.show_clipping = !m.develop.show_clipping
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .CommitDevelop => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() {
+                let cur = Model.document(m)
+                let lw: u32 = cur.layers[idx].width
+                let lh: u32 = cur.layers[idx].height
+                let n: u64 = cur.layers[idx].pixels.len()
+                if n > 0u64 && n == lw.to_u64() * lh.to_u64() * 4u64 {
+                    let s = cur.layers[idx].pixels.slice_mut(0u64, n)
+                    let dev = m.develop
+                    dev.show_clipping = false
+                    apply_develop_rgba(dev, mut s, lw, lh)
+                    cur.dirty = true
+                    m.document = cur.clone()
+                    History.commit(mut m.history, "Develop RAW", cur)
+                }
+            }
+            m.develop = DevelopParams.default()
+            m.persona = .Photo
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Developed image to Photo Persona"
+        },
+        .ResetDevelop => {
+            m.develop = DevelopParams.default()
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Develop settings reset"
+        },
+        .SetToneMapPreset(pr) => {
+            m.tone_map = tone_map_for_preset(pr)
+            mark_dirty_full(mut m); m.revision += 1u64
+            m.status = "Tone Map preset: ${tone_map_preset_name(pr)}"
+        },
+        .SetToneMapCompression(v) => {
+            m.tone_map.compression = if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .SetToneMapLocalContrast(v) => {
+            m.tone_map.local_contrast = if v < 0.0f32 { 0.0f32 } else if v > 1.5f32 { 1.5f32 } else { v }
+            mark_dirty_full(mut m); m.revision += 1u64
+        },
+        .CommitToneMap => {
+            let idx: u64 = m.document.active_layer
+            if idx < m.document.layers.len() {
+                let cur = Model.document(m)
+                let lw: u32 = cur.layers[idx].width
+                let lh: u32 = cur.layers[idx].height
+                let n: u64 = cur.layers[idx].pixels.len()
+                if n > 0u64 && n == lw.to_u64() * lh.to_u64() * 4u64 {
+                    let s = cur.layers[idx].pixels.slice_mut(0u64, n)
+                    apply_tone_map_rgba(m.tone_map, mut s, lw, lh)
+                    cur.dirty = true
+                    m.document = cur.clone()
+                    History.commit(mut m.history, "Tone Mapping", cur)
+                }
+            }
+            m.tone_map = tone_map_for_preset(.Default)
+            m.persona = .Photo
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Tone Mapping applied"
+        },
+        .AddSliceFromLayer => {
+            let idx: u64 = m.document.active_layer
+            let rect: CropRect = if m.has_selection {
+                m.selection
+            } else if idx < m.document.layers.len() {
+                let l = m.document.layers[idx]
+                let x0: u32 = if l.offset_x < 0i32 { 0u32 } else { l.offset_x.to_u32() }
+                let y0: u32 = if l.offset_y < 0i32 { 0u32 } else { l.offset_y.to_u32() }
+                let max_w: u32 = if m.document.width > x0 { m.document.width - x0 } else { 1u32 }
+                let max_h: u32 = if m.document.height > y0 { m.document.height - y0 } else { 1u32 }
+                CropRect {
+                    x: x0,
+                    y: y0,
+                    width: if l.width > max_w { max_w } else { l.width },
+                    height: if l.height > max_h { max_h } else { l.height },
+                }
+            } else {
+                CropRect { x: 0u32, y: 0u32, width: m.document.width, height: m.document.height }
+            }
+            let snum: u64 = m.slices.len() + 1u64
+            m.slices.push(ExportSlice { name: "slice_${snum}", rect, format: m.export_format, scale_x: 1u32, enabled: true })
+            m.status = "Added slice_${snum} (${rect.width} x ${rect.height})"
+        },
+        .SetSliceScale(si, sc) => {
+            if si < m.slices.len() {
+                let clamped: u32 = if sc < 1u32 { 1u32 } else if sc > 3u32 { 3u32 } else { sc }
+                m.slices[si].scale_x = clamped
+                m.status = "Slice ${si + 1u64} scale @${clamped}x"
+            }
+        },
+        .ClearSlices => {
+            m.slices = []
+            m.status = "Slices cleared"
+        },
+        .RunHdrMerge => {
+            let merged: Layer = compute_hdr_merge_layer(m.document)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move merged)
+            m.document = cur.clone()
+            History.commit(mut m.history, "HDR Merge", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "HDR Merge complete"
+        },
+        .RunFocusMerge => {
+            let merged: Layer = compute_focus_merge_layer(m.document)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move merged)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Focus Merge", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Focus Merge complete"
+        },
+        .RunPanoramaStitch => {
+            let stitched: Document = compute_panorama_document(Model.document(m))
+            m.document = stitched.clone()
+            History.commit(mut m.history, "Panorama Stitch", stitched)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Panorama stitched (${m.document.width} x ${m.document.height})"
+        },
+        .RunLiveStack(op) => {
+            let merged: Layer = compute_live_stack_layer(m.document, op)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move merged)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Live Stack (${stack_operator_name(op)})", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Live Stack: ${stack_operator_name(op)}"
+        },
+        .RunAstroStack => {
+            let merged: Layer = compute_astro_stack_layer(m.document)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move merged)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Astro Stack", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Astrophotography stack complete"
+        },
+        .CreateSnapshot => {
+            let snum: u64 = m.snapshots.len() + 1u64
+            m.snapshots.push(DocSnapshot { name: "Snapshot ${snum}", document: m.document.clone() })
+            m.status = "Saved Snapshot ${snum}"
+        },
+        .RestoreSnapshot(si) => {
+            if si < m.snapshots.len() {
+                let snap_doc: Document = m.snapshots[si].document.clone()
+                m.document = snap_doc.clone()
+                History.commit(mut m.history, "Restore ${m.snapshots[si].name}", snap_doc)
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+                m.status = "Restored ${m.snapshots[si].name}"
+            }
+        },
+        .ToggleMacroRecord => {
+            m.macro_recording = !m.macro_recording
+            m.status = if m.macro_recording { "Macro recording started" } else { "Macro recorded (${m.macro_steps.len()} steps)" }
+        },
+        .PlayMacro => {
+            let was_rec: bool = m.macro_recording
+            m.macro_recording = false
+            let steps: Vec<MacroStep> = m.macro_steps.clone()
+            for i in 0u64..steps.len() {
+                match steps[i] {
+                    .AddAdjustment(k) => update(mut m, .AddAdjustmentLayer(k)),
+                    .AddLiveFilter(k) => update(mut m, .AddLiveFilterLayer(k)),
+                    .ApplyFilter(k) => update(mut m, .ApplyDestructiveFilter(k)),
+                    .SetBlendMode(b) => update(mut m, .SetActiveBlendMode(b)),
+                    .SetOpacity(o) => update(mut m, .SetLayerOpacity(m.document.active_layer, o)),
+                    .FrequencySeparation => update(mut m, .ApplyFrequencySeparation),
+                    .TrimCanvas => update(mut m, .TrimCanvas),
+                    .AddLayer => update(mut m, .AddLayer),
+                    .DuplicateLayer => update(mut m, .DuplicateLayer),
+                }
+            }
+            m.macro_recording = was_rec
+            m.status = "Played macro (${steps.len()} steps)"
+        },
+        .RunBatchMacroAllTabs => {
+            let orig_tab: u64 = m.active_tab
+            let tcount: u64 = m.tabs.len()
+            for ti in 0u64..tcount {
+                if ti != m.active_tab {
+                    sync_active_tab(mut m)
+                    load_tab(mut m, ti)
+                }
+                update(mut m, .PlayMacro)
+            }
+            if orig_tab != m.active_tab && orig_tab < m.tabs.len() {
+                sync_active_tab(mut m)
+                load_tab(mut m, orig_tab)
+            }
+            m.status = "Batch macro applied to ${tcount} tab(s)"
+        },
+        .ClearMacro => {
+            m.macro_steps = []
+            m.macro_recording = false
+            m.status = "Macro cleared"
+        },
+        .CreateCustomBrushFromSelection => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() { return }
+            let bnum: u64 = m.custom_brushes.len() + 1u64
+            if create_brush_from_layer("Custom ${bnum}", m.document.layers[idx], m.selection_mask, m.has_selection) is .Some(cb) {
+                let bname: str = cb.name.clone()
+                m.custom_brushes.push(cb)
+                m.active_custom_brush = .Some(m.custom_brushes.len() - 1u64)
+                m.tool = .Brush
+                m.status = "Created brush: ${bname}"
+            } else {
+                m.status = "Draw or select something non-empty to create a brush"
+            }
+        },
+        .ImportCustomBrushBytes(name, bytes) => {
+            let imported: Vec<CustomBrush> = import_brushes_from_bytes(name, bytes.view_of())
+            if imported.len() > 0u64 {
+                let first_idx: u64 = m.custom_brushes.len()
+                let first_name: str = imported[0u64].name.clone()
+                let n: u64 = imported.len()
+                for i in 0u64..n {
+                    m.custom_brushes.push(CustomBrush.clone_brush(imported[i]))
+                }
+                m.active_custom_brush = .Some(first_idx)
+                m.tool = .Brush
+                if n == 1u64 {
+                    m.status = "Imported custom brush: ${first_name}"
+                } else {
+                    m.status = "Imported ${n} brushes from ${name}"
+                }
+            } else {
+                m.status = "Could not import brush file (supported: ABR, GBR, GIH, VBR, KPP, PNG/JPG/WebP)"
+            }
+        },
+        .LoadCustomBrushes(brushes) => {
+            m.custom_brushes = brushes
+        },
+        .SelectCustomBrush(opt_i) => {
+            match opt_i {
+                .None => {
+                    m.active_custom_brush = .None
+                    m.status = "Using standard brush tip"
+                },
+                .Some(i) => {
+                    if i < m.custom_brushes.len() {
+                        m.active_custom_brush = .Some(i)
+                        m.status = "Custom brush: ${m.custom_brushes[i].name}"
+                    }
+                },
+            }
+        },
+        .StepCustomBrush(delta) => {
+            let n: u64 = m.custom_brushes.len()
+            if n == 0u64 { return }
+            let next_i: u64 = match m.active_custom_brush {
+                .None => 0u64,
+                .Some(cur) => {
+                    let raw: i64 = (cur.to_i64() + delta.to_i64()) % n.to_i64()
+                    if raw < 0i64 { (raw + n.to_i64()).to_u64() } else { raw.to_u64() }
+                },
+            }
+            m.active_custom_brush = .Some(next_i)
+            m.status = "Custom brush: ${m.custom_brushes[next_i].name}"
+        },
+        .RenameActiveCustomBrush(new_name) => {
+            let trimmed: str = new_name.trim()
+            if trimmed == "" { return }
+            if m.active_custom_brush is .Some(bi) {
+                if bi < m.custom_brushes.len() {
+                    m.custom_brushes[bi].name = trimmed.clone()
+                    m.status = "Renamed brush to ${trimmed}"
+                }
+            }
+        },
+        .DeleteActiveCustomBrush => {
+            if m.active_custom_brush is .Some(del_i) {
+                if del_i < m.custom_brushes.len() {
+                    let kept: Vec<CustomBrush> = []
+                    for i in 0u64..m.custom_brushes.len() {
+                        if i != del_i { kept.push(CustomBrush.clone_brush(m.custom_brushes[i])) }
+                    }
+                    m.custom_brushes = kept
+                    if m.custom_brushes.len() == 0u64 {
+                        m.active_custom_brush = .None
+                    } else if del_i >= m.custom_brushes.len() {
+                        m.active_custom_brush = .Some(m.custom_brushes.len() - 1u64)
+                    }
+                    m.status = "Deleted custom brush"
+                }
+            }
+        },
+        .SetSystemFont(ttf, fname) => {
+            m.active_ttf = ttf
+            m.active_font_name = fname.clone()
+            rerender_active_text_frame(mut m)
+            m.status = "Font: ${fname}"
+        },
+        .SetStylusPosMode(pm) => { m.stylus_cfg.pos_mode = pm; m.status = "Stylus smoothing: ${pos_smooth_name(pm)}" },
+        .SetStylusPosAmount(v) => { m.stylus_cfg.pos_amount = if v < 0.0f32 { 0.0f32 } else if v > 0.98f32 { 0.98f32 } else { v } },
+        .ToggleStylusCatchUp => { m.stylus_cfg.catch_up = !m.stylus_cfg.catch_up; m.status = if m.stylus_cfg.catch_up { "Catch-up ON" } else { "Catch-up OFF" } },
+        .ToggleForceFade => { m.stylus_cfg.force_fade = !m.stylus_cfg.force_fade; m.status = if m.stylus_cfg.force_fade { "Force Fade ON" } else { "Force Fade OFF" } },
+        .SetStylusPressureMode(pm) => { m.stylus_cfg.pressure_mode = pm; m.status = "Pressure: ${pressure_mode_name(pm)}" },
+        .SetStylusPressureGamma(g) => { m.stylus_cfg.pressure_gamma = if g < 0.25f32 { 0.25f32 } else if g > 3.0f32 { 3.0f32 } else { g } },
+        .ToggleStylusInvertPressure => { m.stylus_cfg.invert_pressure = !m.stylus_cfg.invert_pressure; m.status = if m.stylus_cfg.invert_pressure { "Pressure curve inverted" } else { "Pressure curve normal" } },
+        .SetStylusSpeedScaling(s) => { m.stylus_cfg.speed_scaling = if s < -1.0f32 { -1.0f32 } else if s > 1.0f32 { 1.0f32 } else { s } },
+        .SetStylusScript(sc) => { m.stylus_cfg.script = sc; m.status = "Stroke script: ${stroke_script_name(sc)}" },
+        .ToggleStylusHideCursor => { m.stylus_cfg.hide_cursor = !m.stylus_cfg.hide_cursor },
+        .ApplyStylusPreset(pi) => {
+            if pi < m.stylus_presets.len() {
+                m.stylus_cfg = m.stylus_presets[pi].config
+                m.status = "Stylus preset: ${m.stylus_presets[pi].name}"
+            }
+        },
+        .SaveStylusPreset => {
+            let n: u64 = m.stylus_presets.len() + 1u64
+            m.stylus_presets.push(StylusPreset { name: "Preset ${n}", config: m.stylus_cfg })
+            m.status = "Saved Stylus Preset ${n}"
+        },
+        .GenerateLSystem(pr) => {
+            let llayer: Layer = generate_lsystem_layer(pr, m.document.width, m.document.height, m.brush_r, m.brush_g, m.brush_b, m.brush_a)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move llayer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "L-System ${lsystem_preset_name(pr)}", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Generated ${lsystem_preset_name(pr)}"
+        },
+        .SetRulerKind(rk) => {
+            m.ruler_cfg.kind = rk
+            m.ruler_cfg.cx = m.document.width.to_f32() * 0.5f32
+            m.ruler_cfg.cy = m.document.height.to_f32() * 0.5f32
+            m.status = "Ruler: ${ruler_kind_name(rk)}"
+        },
+        .SetRulerAccuracy(a) => { m.ruler_cfg.accuracy = if a < 0.0f32 { 0.0f32 } else if a > 1.0f32 { 1.0f32 } else { a } },
+        .SetRulerAngle(deg) => { m.ruler_cfg.angle_deg = deg },
+        .ToggleRulerMagneticTicks => { m.ruler_cfg.magnetic_ticks = !m.ruler_cfg.magnetic_ticks },
+        .SetFillGapClose(px) => { m.fill_gap_close = if px > 6u32 { 6u32 } else { px } },
+        .SetFillExpand(px) => { m.fill_expand = if px < -4i32 { -4i32 } else if px > 4i32 { 4i32 } else { px } },
+        .ToggleFillEraseBucket => { m.fill_erase_bucket = !m.fill_erase_bucket; m.status = if m.fill_erase_bucket { "Eraser Bucket ON" } else { "Fill Bucket ON" } },
+        .ToggleSelectionLayerMode => {
+            m.selection_layer_mode = !m.selection_layer_mode
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.selection_layer_mode { "Selection Layer active (paint to select)" } else { "Selection Layer off" }
+        },
+        .ExportBrushPaletteQr => {
+            let payload: str = "VAMPIX|RGB:${m.brush_r},${m.brush_g},${m.brush_b}|SZ:${m.brush_size}|POS:${pos_smooth_name(m.stylus_cfg.pos_mode)}"
+            let qr_layer: Layer = generate_brush_palette_qr_layer(payload, 6u32)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move qr_layer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "QR Share Card", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Generated Brush/Palette QR Card"
+        },
+        .ApplyComicPreset(preset) => {
+            m.comic_panels = comic_panels_for_preset(preset, m.document.width, m.document.height, 24u32, m.comic_gutter)
+            let (flayer, pmask) = render_comic_frame_layer(m.comic_panels.view_of(), m.document.width, m.document.height, m.comic_border_w, m.brush_r, m.brush_g, m.brush_b)
+            let cur = Model.document(m)
+            if cur.active_layer < cur.layers.len() {
+                cur.layers[cur.active_layer].mask = .Some(pmask)
+                cur.layers[cur.active_layer].mask_enabled = true
+            }
+            cur = Document.push_layer_in_active_group(move cur, move flayer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Comic panel layout", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Created ${m.comic_panels.len()} comic panels with panel mask"
+        },
+        .SetComicGutter(g) => {
+            m.comic_gutter = if g < 2u32 { 2u32 } else if g > 64u32 { 64u32 } else { g }
+            m.status = "Panel gutter: ${m.comic_gutter}px"
+        },
+        .SetComicBorderW(bw) => {
+            m.comic_border_w = if bw < 1u32 { 1u32 } else if bw > 24u32 { 24u32 } else { bw }
+            m.status = "Panel border: ${m.comic_border_w}px"
+        },
+        .CommitComicPanels => {
+            if m.comic_panels.len() == 0u64 {
+                m.comic_panels = comic_panels_for_preset(.Grid2x2, m.document.width, m.document.height, 24u32, m.comic_gutter)
+            }
+            let (flayer, pmask) = render_comic_frame_layer(m.comic_panels.view_of(), m.document.width, m.document.height, m.comic_border_w, m.brush_r, m.brush_g, m.brush_b)
+            let cur = Model.document(m)
+            if cur.active_layer < cur.layers.len() {
+                cur.layers[cur.active_layer].mask = .Some(pmask)
+                cur.layers[cur.active_layer].mask_enabled = true
+            }
+            cur = Document.push_layer_in_active_group(move cur, move flayer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Render comic frames", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Rendered ${m.comic_panels.len()} comic panels + mask"
+        },
+        .ClearComicPanels => {
+            m.comic_panels = []
+            m.status = "Cleared comic panel guide"
+        },
+        .ToggleAnimTimeline => {
+            m.anim_open = !m.anim_open
+            if m.anim_open && m.anim_frames.len() == 0u64 {
+                let f0 = AnimFrame {
+                    label: "F1",
+                    layers: m.document.clone().layers,
+                    active_layer: m.document.active_layer,
+                    duration_frames: 1u32,
+                }
+                m.anim_frames = [f0]
+                m.anim_cur_frame = 0u64
+            } else if !m.anim_open {
+                m.anim_playing = false
+            }
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.anim_open { "Animation Timeline open (${m.anim_fps} FPS)" } else { "Animation Timeline hidden" }
+        },
+        .AnimAddFrame => {
+            if m.anim_frames.len() == 0u64 {
+                m.anim_frames = [AnimFrame { label: "F1", layers: m.document.clone().layers, active_layer: m.document.active_layer, duration_frames: 1u32 }]
+                m.anim_cur_frame = 0u64
+            } else if m.anim_cur_frame < m.anim_frames.len() {
+                m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+            }
+            let blank_doc = Document.blank(m.document.width, m.document.height)
+            let nf: u64 = m.anim_frames.len() + 1u64
+            m.anim_frames.push(AnimFrame { label: "F${nf}", layers: blank_doc.layers, active_layer: 0u64, duration_frames: 1u32 })
+            m.anim_cur_frame = m.anim_frames.len() - 1u64
+            m.document.layers = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame]).layers
+            m.document.active_layer = 0u64
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Added animation frame F${nf}"
+        },
+        .AnimDuplicateFrame => {
+            if m.anim_frames.len() == 0u64 {
+                m.anim_frames = [AnimFrame { label: "F1", layers: m.document.clone().layers, active_layer: m.document.active_layer, duration_frames: 1u32 }]
+                m.anim_cur_frame = 0u64
+            } else if m.anim_cur_frame < m.anim_frames.len() {
+                m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+            }
+            let nf: u64 = m.anim_frames.len() + 1u64
+            let dup = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame])
+            dup.label = "F${nf}"
+            m.anim_frames.push(dup)
+            m.anim_cur_frame = m.anim_frames.len() - 1u64
+            m.document.layers = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame]).layers
+            m.document.active_layer = m.anim_frames[m.anim_cur_frame].active_layer
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Duplicated frame -> F${nf}"
+        },
+        .AnimDeleteFrame => {
+            if m.anim_frames.len() <= 1u64 {
+                m.status = "Cannot delete the only animation frame"
+                return
+            }
+            let out: Vec<AnimFrame> = []
+            for i in 0u64..m.anim_frames.len() {
+                if i != m.anim_cur_frame { out.push(AnimFrame.clone_frame(m.anim_frames[i])) }
+            }
+            m.anim_frames = out
+            if m.anim_cur_frame >= m.anim_frames.len() { m.anim_cur_frame = m.anim_frames.len() - 1u64 }
+            m.document.layers = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame]).layers
+            m.document.active_layer = m.anim_frames[m.anim_cur_frame].active_layer
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Deleted animation frame (${m.anim_frames.len()} left)"
+        },
+        .AnimSelectFrame(idx) => {
+            if idx >= m.anim_frames.len() { return }
+            if m.anim_cur_frame < m.anim_frames.len() {
+                m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+            }
+            m.anim_cur_frame = idx
+            m.document.layers = AnimFrame.clone_frame(m.anim_frames[idx]).layers
+            m.document.active_layer = m.anim_frames[idx].active_layer
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Frame ${idx + 1u64} / ${m.anim_frames.len()}"
+        },
+        .AnimStepFrame(delta) => {
+            if m.anim_frames.len() <= 1u64 { return }
+            if m.anim_cur_frame < m.anim_frames.len() {
+                m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+            }
+            let nf: i64 = m.anim_frames.len().to_i64()
+            let next_i: i64 = (m.anim_cur_frame.to_i64() + delta.to_i64() + nf) % nf
+            m.anim_cur_frame = next_i.to_u64()
+            m.document.layers = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame]).layers
+            m.document.active_layer = m.anim_frames[m.anim_cur_frame].active_layer
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+        },
+        .AnimTogglePlay => {
+            if m.anim_mode == .Keyframes {
+                m.anim_playing = !m.anim_playing
+                m.status = if m.anim_playing { "Playing keyframe timeline (${m.anim_fps} FPS)" } else { "Timeline paused at ${format_timeline_tc(m.anim_playhead_ms, m.anim_fps)}" }
+            } else if m.anim_frames.len() <= 1u64 {
+                m.anim_playing = false
+                m.status = "Add at least 2 frames to play Frame-by-Frame animation"
+            } else {
+                m.anim_playing = !m.anim_playing
+                m.status = if m.anim_playing { "Playing Frame-by-Frame (${m.anim_fps} FPS)" } else { "Animation paused" }
+            }
+        },
+        .SetAnimMode(mode) => {
+            m.anim_mode = mode
+            m.anim_playing = false
+            m.status = if mode == .Keyframes { "Animation mode: Keyframe Timeline" } else { "Animation mode: Frame-by-Frame" }
+        },
+        .AnimSeekMs(ms) => {
+            let clamped: u64 = if ms > m.anim_duration_ms { m.anim_duration_ms } else { ms }
+            m.anim_playhead_ms = clamped
+            if apply_keyframes_to_document(mut m.document, m.anim_tracks.view_of(), clamped) {
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+            }
+        },
+        .AnimStepMs(delta_ms) => {
+            let cur: i64 = m.anim_playhead_ms.to_i64() + delta_ms
+            let dur: i64 = if m.anim_duration_ms == 0u64 { 1000i64 } else { m.anim_duration_ms.to_i64() }
+            let wrapped: u64 = if cur < 0i64 {
+                dur.to_u64()
+            } else if cur > dur {
+                0u64
+            } else {
+                cur.to_u64()
+            }
+            m.anim_playhead_ms = wrapped
+            if apply_keyframes_to_document(mut m.document, m.anim_tracks.view_of(), wrapped) {
+                mark_dirty_full(mut m)
+                m.revision += 1u64
+            }
+        },
+        .AnimSetDurationMs(dur) => {
+            m.anim_duration_ms = if dur < 1000u64 { 1000u64 } else if dur > 30000u64 { 30000u64 } else { dur }
+            if m.anim_playhead_ms > m.anim_duration_ms { m.anim_playhead_ms = m.anim_duration_ms }
+            m.status = "Timeline duration: ${m.anim_duration_ms / 1000u64}s"
+        },
+        .AnimAddKeyframe(prop) => {
+            let li: u64 = m.document.active_layer
+            if li >= m.document.layers.len() { return }
+            let val: f32 = match prop {
+                .PosX => m.document.layers[li].offset_x.to_f32(),
+                .PosY => m.document.layers[li].offset_y.to_f32(),
+                .Opacity => m.document.layers[li].opacity.to_u64().to_f32(),
+            }
+            upsert_layer_keyframe(mut m.anim_tracks, li, prop, AnimKeyframe {
+                time_ms: m.anim_playhead_ms,
+                value: val,
+                easing: m.anim_default_easing,
+            })
+            m.status = "Keyframed ${anim_prop_name(prop)} at ${format_timeline_tc(m.anim_playhead_ms, m.anim_fps)}"
+        },
+        .AnimAddAllKeyframes => {
+            let li: u64 = m.document.active_layer
+            if li >= m.document.layers.len() { return }
+            let e: AnimEasing = m.anim_default_easing
+            upsert_layer_keyframe(mut m.anim_tracks, li, .PosX, AnimKeyframe { time_ms: m.anim_playhead_ms, value: m.document.layers[li].offset_x.to_f32(), easing: e })
+            upsert_layer_keyframe(mut m.anim_tracks, li, .PosY, AnimKeyframe { time_ms: m.anim_playhead_ms, value: m.document.layers[li].offset_y.to_f32(), easing: e })
+            upsert_layer_keyframe(mut m.anim_tracks, li, .Opacity, AnimKeyframe { time_ms: m.anim_playhead_ms, value: m.document.layers[li].opacity.to_u64().to_f32(), easing: e })
+            m.status = "Keyframed Pos X/Y & Opacity at ${format_timeline_tc(m.anim_playhead_ms, m.anim_fps)}"
+        },
+        .AnimDeleteKeyframe(prop) => {
+            let li: u64 = m.document.active_layer
+            if delete_layer_keyframe_at(mut m.anim_tracks, li, prop, m.anim_playhead_ms) {
+                m.status = "Deleted ${anim_prop_name(prop)} keyframe"
+            } else {
+                m.status = "No ${anim_prop_name(prop)} keyframe near playhead"
+            }
+        },
+        .AnimCycleKeyframeEasing(li, prop, ki) => {
+            if cycle_layer_keyframe_easing(mut m.anim_tracks, li, prop, ki) is .Some(ne) {
+                m.status = "Keyframe easing: ${anim_easing_short(ne)}"
+            }
+        },
+        .AnimCycleDefaultEasing => {
+            m.anim_default_easing = next_anim_easing(m.anim_default_easing)
+            m.status = "Default keyframe easing: ${anim_easing_short(m.anim_default_easing)}"
+        },
+        .AnimSetFps(fps) => {
+            m.anim_fps = if fps < 1u32 { 1u32 } else if fps > 60u32 { 60u32 } else { fps }
+            m.status = "Animation FPS: ${m.anim_fps}"
+        },
+        .AnimToggleOnionSkin => {
+            m.anim_onion_skin = !m.anim_onion_skin
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = if m.anim_onion_skin { "Onion Skin ON" } else { "Onion Skin OFF" }
+        },
+        .AnimBuildSpriteSheet => {
+            let frames_to_use: Vec<AnimFrame> = if m.anim_mode == .Keyframes && m.anim_tracks.len() > 0u64 {
+                sample_keyframe_animation_frames(m.document, m.anim_tracks.view_of(), m.anim_duration_ms, m.anim_fps)
+            } else {
+                if m.anim_frames.len() == 0u64 {
+                    m.status = "Open Animation Persona first"
+                    return
+                }
+                if m.anim_cur_frame < m.anim_frames.len() {
+                    m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                    m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+                }
+                let out: Vec<AnimFrame> = []
+                for fi in 0u64..m.anim_frames.len() { out.push(AnimFrame.clone_frame(m.anim_frames[fi])) }
+                out
+            }
+            let sheet = build_animation_spritesheet(frames_to_use.view_of(), m.document)
+            let hist = History.init(sheet.clone())
+            open_new_tab_with_doc(mut m, move sheet, move hist, "Exported ${frames_to_use.len()}-frame Sprite Sheet tab")
+        },
+        .ToggleTimelapseRec => {
+            m.timelapse_rec = !m.timelapse_rec
+            m.status = if m.timelapse_rec { "Time-Lapse recording ON (${m.timelapse_log.len()} strokes)" } else { "Time-Lapse recording paused" }
+        },
+        .RenderTimelapseReplay => {
+            if m.timelapse_log.len() == 0u64 {
+                m.status = "No strokes recorded for time-lapse yet"
+                return
+            }
+            let rlayer = replay_timelapse_to_layer(m.timelapse_log.view_of(), m.timelapse_log.len(), m.document.width, m.document.height)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move rlayer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "Time-Lapse Replay", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Replayed ${m.timelapse_log.len()} time-lapse strokes cleanly"
+        },
+        .RunAnimQaCheck => {
+            let frames_to_check: Vec<AnimFrame> = if m.anim_frames.len() > 0u64 {
+                if m.anim_cur_frame < m.anim_frames.len() {
+                    m.anim_frames[m.anim_cur_frame].layers = m.document.clone().layers
+                    m.anim_frames[m.anim_cur_frame].active_layer = m.document.active_layer
+                }
+                let copy: Vec<AnimFrame> = []
+                for i in 0u64..m.anim_frames.len() { copy.push(AnimFrame.clone_frame(m.anim_frames[i])) }
+                copy
+            } else {
+                [AnimFrame { label: "F1", layers: m.document.clone().layers, active_layer: m.document.active_layer, duration_frames: 1u32 }]
+            }
+            let rep = check_animation_qa(frames_to_check.view_of(), m.document.width, m.document.height)
+            m.last_qa_summary = rep.summary.clone()
+            m.status = rep.summary
+        },
+        .Render25DCamera(pan_x, pan_y, dof) => {
+            let rlayer = render_25d_camera_layer(m.document, pan_x, pan_y, 1.05f32, 0.5f32, dof)
+            let cur = Model.document(m)
+            cur = Document.push_layer_in_active_group(move cur, move rlayer)
+            m.document = cur.clone()
+            History.commit(mut m.history, "2.5D Camera Render", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Rendered Hybrid 2.5D Parallax Camera layer"
+        },
+        .Apply3DDeform(mode, strength) => {
+            let idx: u64 = m.document.active_layer
+            if idx >= m.document.layers.len() || m.document.layers[idx].kind != .Pixel {
+                m.status = "Select a pixel layer for 3D Deformation"
+                return
+            }
+            let cur = Model.document(m)
+            cur.layers[idx] = deform_layer_3d(cur.layers[idx], mode, strength)
+            cur.dirty = true
+            m.document = cur.clone()
+            History.commit(mut m.history, "3D Deform: ${deform_3d_name(mode)}", cur)
+            mark_dirty_full(mut m)
+            m.revision += 1u64
+            m.status = "Applied 3D ${deform_3d_name(mode)}"
+        },
     }
+}
+
+/// Returns `(prev_rgba, next_rgba)` for onion-skinning the active animation frame.
+pub fn Model.anim_prev_next_rgba(m: Model) -> (Vec<u8>, Vec<u8>) {
+    if !m.anim_open || !m.anim_onion_skin || m.anim_frames.len() <= 1u64 { return ([], []) }
+    let prev_rgba: Vec<u8> = if m.anim_cur_frame > 0u64 {
+        let pf = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame - 1u64])
+        let pdoc = Document {
+            width: m.document.width, height: m.document.height, dpi: m.document.dpi,
+            layers: pf.layers, active_layer: pf.active_layer,
+            profile: m.document.profile.clone(), dirty: false, source_path: "",
+        }
+        Document.to_rgba(pdoc)
+    } else { [] }
+    let next_rgba: Vec<u8> = if m.anim_cur_frame + 1u64 < m.anim_frames.len() {
+        let nf = AnimFrame.clone_frame(m.anim_frames[m.anim_cur_frame + 1u64])
+        let ndoc = Document {
+            width: m.document.width, height: m.document.height, dpi: m.document.dpi,
+            layers: nf.layers, active_layer: nf.active_layer,
+            profile: m.document.profile.clone(), dirty: false, source_path: "",
+        }
+        Document.to_rgba(ndoc)
+    } else { [] }
+    (prev_rgba, next_rgba)
 }

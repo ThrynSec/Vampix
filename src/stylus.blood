@@ -1,0 +1,430 @@
+/// Milestone 12: Dedicated Stylus Studio Engine (Lazy Nezumi Pro Parity).
+///
+/// Implements 4 Position Smoothing modes (Pulled String, Moving Average, Exponential MA, Inertia)
+/// with Catch-up & Tilt/Rotation smoothing, 4 Pressure Processing modes + Custom/Invertible Pressure Curve
+/// + Pressure Speed Scaling, Force Fade auto-tapering, Real-Time Stroke Scripts, L-Systems procedural
+/// generator, and unlimited Stylus Presets.
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum PositionSmoothMode {
+    Off,
+    PulledString,
+    MovingAverage,
+    ExponentialMA,
+    Inertia,
+}
+
+pub fn pos_smooth_name(m: PositionSmoothMode) -> str {
+    match m {
+        .Off => "Off",
+        .PulledString => "Pulled String",
+        .MovingAverage => "Moving Avg",
+        .ExponentialMA => "Exp Avg",
+        .Inertia => "Inertia",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum PressureMode {
+    Normal,
+    FixedValue,
+    SampleAndHold,
+    MovingAverage,
+    ExponentialMA,
+}
+
+pub fn pressure_mode_name(m: PressureMode) -> str {
+    match m {
+        .Normal => "Normal",
+        .FixedValue => "Fixed",
+        .SampleAndHold => "Sample & Hold",
+        .MovingAverage => "Moving Avg",
+        .ExponentialMA => "Exp Avg",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum StrokeScript {
+    None,
+    SineWave,
+    Sawtooth,
+    ZigZag,
+    Dotted,
+    PulseWidth,
+}
+
+pub fn stroke_script_name(s: StrokeScript) -> str {
+    match s {
+        .None => "None",
+        .SineWave => "Sine Wave",
+        .Sawtooth => "Sawtooth",
+        .ZigZag => "Zig-Zag",
+        .Dotted => "Dotted",
+        .PulseWidth => "Pulse Width",
+    }
+}
+
+@derive(Eq, Show, Copy)
+pub enum LSystemPreset {
+    FractalTree,
+    Fern,
+    KochSnowflake,
+    DragonCurve,
+}
+
+pub fn lsystem_preset_name(p: LSystemPreset) -> str {
+    match p {
+        .FractalTree => "Fractal Tree",
+        .Fern => "Organic Fern",
+        .KochSnowflake => "Koch Snowflake",
+        .DragonCurve => "Dragon Curve",
+    }
+}
+
+@derive(Show, Copy)
+pub struct StylusConfig {
+    pos_mode: PositionSmoothMode = .Off,
+    pos_amount: f32 = 0.55f32,
+    catch_up: bool = true,
+    tilt_smooth: f32 = 0.35f32,
+    force_fade: bool = false,
+    fade_start_px: f32 = 24.0f32,
+    fade_end_px: f32 = 24.0f32,
+    pressure_mode: PressureMode = .Normal,
+    fixed_pressure: f32 = 0.75f32,
+    pressure_gamma: f32 = 1.0f32,
+    invert_pressure: bool = false,
+    speed_scaling: f32 = 0.0f32,
+    script: StrokeScript = .None,
+    script_amp: f32 = 8.0f32,
+    script_freq: f32 = 0.14f32,
+    hide_cursor: bool = false,
+}
+
+pub fn StylusConfig.default() -> StylusConfig {
+    StylusConfig {}
+}
+
+@derive(Show)
+pub struct StylusPreset {
+    name: str,
+    config: StylusConfig,
+}
+
+pub fn default_stylus_presets() -> Vec<StylusPreset> {
+    let out: Vec<StylusPreset> = []
+    out.push(StylusPreset {
+        name: "Clean Inking",
+        config: StylusConfig { pos_mode: .PulledString, pos_amount: 0.5f32, catch_up: true, force_fade: true, fade_start_px: 18.0f32, fade_end_px: 22.0f32 },
+    })
+    out.push(StylusPreset {
+        name: "Calligraphy Speed",
+        config: StylusConfig { pos_mode: .ExponentialMA, pos_amount: 0.65f32, speed_scaling: -0.55f32, pressure_gamma: 0.85f32 },
+    })
+    out.push(StylusPreset {
+        name: "Fluid Inertia",
+        config: StylusConfig { pos_mode: .Inertia, pos_amount: 0.70f32, catch_up: true },
+    })
+    out.push(StylusPreset {
+        name: "Sine Ribbon",
+        config: StylusConfig { pos_mode: .MovingAverage, pos_amount: 0.4f32, script: .SineWave, script_amp: 10.0f32, script_freq: 0.16f32 },
+    })
+    out
+}
+
+@derive(Show)
+pub struct StylusState {
+    active: bool = false,
+    cur_x: f32 = 0.0f32,
+    cur_y: f32 = 0.0f32,
+    vel_x: f32 = 0.0f32,
+    vel_y: f32 = 0.0f32,
+    hist_x: [f32; 8] = [0.0f32; 8],
+    hist_y: [f32; 8] = [0.0f32; 8],
+    hist_p: [f32; 8] = [1.0f32; 8],
+    hist_len: u64 = 0u64,
+    dist_traveled: f32 = 0.0f32,
+    cur_pressure: f32 = 1.0f32,
+    held_pressure: f32 = 1.0f32,
+    held_locked: bool = false,
+}
+
+pub fn StylusState.new() -> StylusState {
+    StylusState {}
+}
+
+priv fn sty_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn stylus_begin(mut st: StylusState, x: f32, y: f32, pressure: f32) {
+    st.active = true
+    st.cur_x = x
+    st.cur_y = y
+    st.vel_x = 0.0f32
+    st.vel_y = 0.0f32
+    for i in 0u64..8u64 {
+        st.hist_x[i] = x
+        st.hist_y[i] = y
+        st.hist_p[i] = pressure
+    }
+    st.hist_len = 1u64
+    st.dist_traveled = 0.0f32
+    st.cur_pressure = pressure
+    st.held_pressure = pressure
+    st.held_locked = false
+}
+
+/// Processes a raw stylus/mouse point through Position Smoothing, Pressure Processing (curve + inversion + speed scaling),
+/// Force Fade auto-tapering, and Real-Time Stroke Scripts.
+/// Returns `(out_x, out_y, size_scale, should_stamp)`.
+pub fn stylus_step(mut st: StylusState, cfg: StylusConfig, raw_x: f32, raw_y: f32, raw_p: f32) -> (f32, f32, f32, bool) {
+    if !st.active {
+        stylus_begin(mut st, raw_x, raw_y, raw_p)
+        let init_scale: f32 = if cfg.force_fade { 0.25f32 } else { 1.0f32 }
+        return (raw_x, raw_y, init_scale, true)
+    }
+
+    let prev_x: f32 = st.cur_x
+    let prev_y: f32 = st.cur_y
+    let amt: f32 = sty_clamp(cfg.pos_amount, 0.0f32, 0.98f32)
+    let nx: f32 = raw_x
+    let ny: f32 = raw_y
+
+    match cfg.pos_mode {
+        .Off => {},
+        .PulledString => {
+            let rope: f32 = 4.0f32 + amt * 32.0f32
+            let dx: f32 = raw_x - st.cur_x
+            let dy: f32 = raw_y - st.cur_y
+            let d: f32 = std.f32.sqrt(dx * dx + dy * dy)
+            if d <= rope {
+                nx = st.cur_x; ny = st.cur_y
+            } else {
+                let pull: f32 = (d - rope) / d
+                nx = st.cur_x + dx * pull
+                ny = st.cur_y + dy * pull
+            }
+        },
+        .MovingAverage => {
+            let win: u64 = 2u64 + (amt * 6.0f32).to_i64().to_u64()
+            let cap: u64 = if win > 8u64 { 8u64 } else { win }
+            for k in 0u64..7u64 {
+                let j: u64 = 7u64 - k
+                st.hist_x[j] = st.hist_x[j - 1u64]
+                st.hist_y[j] = st.hist_y[j - 1u64]
+            }
+            st.hist_x[0] = raw_x; st.hist_y[0] = raw_y
+            if st.hist_len < cap { st.hist_len += 1u64 }
+            let sx: f32 = 0.0f32; let sy: f32 = 0.0f32
+            for k in 0u64..st.hist_len { sx += st.hist_x[k]; sy += st.hist_y[k] }
+            nx = sx / st.hist_len.to_f32()
+            ny = sy / st.hist_len.to_f32()
+        },
+        .ExponentialMA => {
+            let alpha: f32 = 1.0f32 - amt * 0.88f32
+            nx = st.cur_x + (raw_x - st.cur_x) * alpha
+            ny = st.cur_y + (raw_y - st.cur_y) * alpha
+        },
+        .Inertia => {
+            let spring: f32 = 0.12f32 + (1.0f32 - amt) * 0.45f32
+            let damp: f32 = 0.62f32 + amt * 0.25f32
+            st.vel_x = (st.vel_x + (raw_x - st.cur_x) * spring) * damp
+            st.vel_y = (st.vel_y + (raw_y - st.cur_y) * spring) * damp
+            nx = st.cur_x + st.vel_x
+            ny = st.cur_y + st.vel_y
+        },
+    }
+
+    let step_dx: f32 = nx - prev_x
+    let step_dy: f32 = ny - prev_y
+    let step_dist: f32 = std.f32.sqrt(step_dx * step_dx + step_dy * step_dy)
+    st.cur_x = nx
+    st.cur_y = ny
+    st.dist_traveled += step_dist
+
+    // Pressure processing (4 modes + custom curve + invert + speed scaling)
+    let p: f32 = sty_clamp(raw_p, 0.0f32, 1.0f32)
+    match cfg.pressure_mode {
+        .Normal => { st.cur_pressure = p },
+        .FixedValue => { st.cur_pressure = sty_clamp(cfg.fixed_pressure, 0.05f32, 1.0f32) },
+        .SampleAndHold => {
+            if !st.held_locked && st.dist_traveled >= 6.0f32 {
+                st.held_pressure = p
+                st.held_locked = true
+            }
+            st.cur_pressure = if st.held_locked { st.held_pressure } else { p }
+        },
+        .MovingAverage => {
+            for k in 0u64..7u64 {
+                let j: u64 = 7u64 - k
+                st.hist_p[j] = st.hist_p[j - 1u64]
+            }
+            st.hist_p[0] = p
+            let sp: f32 = 0.0f32
+            for k in 0u64..4u64 { sp += st.hist_p[k] }
+            st.cur_pressure = sp * 0.25f32
+        },
+        .ExponentialMA => {
+            st.cur_pressure = st.cur_pressure * 0.80f32 + p * 0.20f32
+        },
+    }
+
+    let curved_p: f32 = std.f32.pow(sty_clamp(st.cur_pressure, 0.01f32, 1.0f32), sty_clamp(cfg.pressure_gamma, 0.25f32, 3.0f32))
+    let eff_p: f32 = if cfg.invert_pressure { 1.0f32 - curved_p } else { curved_p }
+
+    // Pressure speed scaling (velocity modulates thickness)
+    if cfg.speed_scaling != 0.0f32 {
+        let speed_norm: f32 = sty_clamp(step_dist / 24.0f32, 0.0f32, 1.0f32)
+        eff_p = sty_clamp(eff_p + speed_norm * cfg.speed_scaling, 0.08f32, 1.5f32)
+    }
+
+    // Force Fade (auto-taper start of stroke)
+    if cfg.force_fade && cfg.fade_start_px > 1.0f32 && st.dist_traveled < cfg.fade_start_px {
+        let t: f32 = st.dist_traveled / cfg.fade_start_px
+        eff_p *= 0.20f32 + 0.80f32 * t
+    }
+
+    // Real-Time Stroke Scripting Engine (modifies perpendicular offset or size/dab)
+    let out_x: f32 = nx
+    let out_y: f32 = ny
+    let should_stamp: bool = true
+    if cfg.script != .None && step_dist > 0.01f32 {
+        let perp_x: f32 = -step_dy / step_dist
+        let perp_y: f32 = step_dx / step_dist
+        let phase: f32 = st.dist_traveled * cfg.script_freq
+        match cfg.script {
+            .None => {},
+            .SineWave => {
+                let off: f32 = std.f32.sin(phase) * cfg.script_amp
+                out_x += perp_x * off
+                out_y += perp_y * off
+            },
+            .Sawtooth => {
+                let cyc: f32 = phase - (phase / 6.2831853f32).to_i64().to_f32() * 6.2831853f32
+                let off: f32 = ((cyc / 3.14159265f32) - 1.0f32) * cfg.script_amp
+                out_x += perp_x * off
+                out_y += perp_y * off
+            },
+            .ZigZag => {
+                let cyc: f32 = phase - (phase / 6.2831853f32).to_i64().to_f32() * 6.2831853f32
+                let tri: f32 = if cyc < 3.14159265f32 { (cyc / 1.5707963f32) - 1.0f32 } else { 3.0f32 - (cyc / 1.5707963f32) }
+                out_x += perp_x * tri * cfg.script_amp
+                out_y += perp_y * tri * cfg.script_amp
+            },
+            .Dotted => {
+                let cyc: f32 = phase - (phase / 6.2831853f32).to_i64().to_f32() * 6.2831853f32
+                if cyc > 2.4f32 { should_stamp = false }
+            },
+            .PulseWidth => {
+                let mod_w: f32 = 0.45f32 + 0.55f32 * (std.f32.sin(phase) * 0.5f32 + 0.5f32)
+                eff_p *= mod_w
+            },
+        }
+    }
+
+    (out_x, out_y, sty_clamp(eff_p, 0.1f32, 1.5f32), should_stamp)
+}
+
+// ---------------------------------------------------------------------------
+// L-Systems Procedural Art Generator (Fractal Trees, Ferns, Snowflakes, Dragons)
+// ---------------------------------------------------------------------------
+
+priv fn lsys_draw_seg(mut pixels: [u8], w: u32, h: u32, x0: f32, y0: f32, x1: f32, y1: f32, r: u8, g: u8, b: u8, a: u8) {
+    let dx: f32 = x1 - x0
+    let dy: f32 = y1 - y0
+    let dist: f32 = std.f32.sqrt(dx * dx + dy * dy)
+    let steps: i64 = if dist < 1.0f32 { 1i64 } else if dist > 512.0f32 { 512i64 } else { dist.to_i64() + 1i64 }
+    let wi: i64 = w.to_i64()
+    let hi: i64 = h.to_i64()
+    for i in 0i64..=steps {
+        let t: f32 = i.to_f32() / steps.to_f32()
+        let px: i64 = (x0 + dx * t + 0.5f32).to_i64()
+        let py: i64 = (y0 + dy * t + 0.5f32).to_i64()
+        if px >= 0i64 && py >= 0i64 && px < wi && py < hi {
+            let off: u64 = (py.to_u64() * w.to_u64() + px.to_u64()) * 4u64
+            pixels[off] = r; pixels[off + 1u64] = g; pixels[off + 2u64] = b; pixels[off + 3u64] = a
+        }
+    }
+}
+
+priv fn lsys_branch(mut pixels: [u8], w: u32, h: u32, x: f32, y: f32, len: f32, ang: f32, spread: f32, depth: u32, r: u8, g: u8, b: u8, a: u8) {
+    if depth == 0u32 || len < 2.0f32 { return }
+    let nx: f32 = x + std.f32.cos(ang) * len
+    let ny: f32 = y + std.f32.sin(ang) * len
+    lsys_draw_seg(mut pixels, w, h, x, y, nx, ny, r, g, b, a)
+    lsys_branch(mut pixels, w, h, nx, ny, len * 0.72f32, ang - spread, spread, depth - 1u32, r, g, b, a)
+    lsys_branch(mut pixels, w, h, nx, ny, len * 0.72f32, ang + spread, spread, depth - 1u32, r, g, b, a)
+}
+
+priv fn lsys_koch(mut pixels: [u8], w: u32, h: u32, x0: f32, y0: f32, x1: f32, y1: f32, depth: u32, r: u8, g: u8, b: u8, a: u8) {
+    if depth == 0u32 {
+        lsys_draw_seg(mut pixels, w, h, x0, y0, x1, y1, r, g, b, a)
+        return
+    }
+    let dx: f32 = (x1 - x0) / 3.0f32
+    let dy: f32 = (y1 - y0) / 3.0f32
+    let ax: f32 = x0 + dx; let ay: f32 = y0 + dy
+    let bx: f32 = x0 + dx * 2.0f32; let by: f32 = y0 + dy * 2.0f32
+    let px: f32 = ax + dx * 0.5f32 - dy * 0.8660254f32
+    let py: f32 = ay + dy * 0.5f32 + dx * 0.8660254f32
+    lsys_koch(mut pixels, w, h, x0, y0, ax, ay, depth - 1u32, r, g, b, a)
+    lsys_koch(mut pixels, w, h, ax, ay, px, py, depth - 1u32, r, g, b, a)
+    lsys_koch(mut pixels, w, h, px, py, bx, by, depth - 1u32, r, g, b, a)
+    lsys_koch(mut pixels, w, h, bx, by, x1, y1, depth - 1u32, r, g, b, a)
+}
+
+priv fn lsys_dragon(mut pixels: [u8], w: u32, h: u32, x0: f32, y0: f32, x1: f32, y1: f32, sign: f32, depth: u32, r: u8, g: u8, b: u8, a: u8) {
+    if depth == 0u32 {
+        lsys_draw_seg(mut pixels, w, h, x0, y0, x1, y1, r, g, b, a)
+        return
+    }
+    let mx: f32 = (x0 + x1) * 0.5f32 + (y1 - y0) * 0.5f32 * sign
+    let my: f32 = (y0 + y1) * 0.5f32 - (x1 - x0) * 0.5f32 * sign
+    lsys_dragon(mut pixels, w, h, x0, y0, mx, my, 1.0f32, depth - 1u32, r, g, b, a)
+    lsys_dragon(mut pixels, w, h, mx, my, x1, y1, -1.0f32, depth - 1u32, r, g, b, a)
+}
+
+/// Generates a procedural L-System artwork layer centered in `(doc_w, doc_h)`.
+pub fn generate_lsystem_layer(preset: LSystemPreset, doc_w: u32, doc_h: u32, r: u8, g: u8, b: u8, a: u8) -> Layer {
+    let w: u32 = if doc_w < 16u32 { 16u32 } else { doc_w }
+    let h: u32 = if doc_h < 16u32 { 16u32 } else { doc_h }
+    let pixels: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+    let ps = pixels.slice_mut(0u64, w.to_u64() * h.to_u64() * 4u64)
+    let cx: f32 = w.to_f32() * 0.5f32
+    let cy: f32 = h.to_f32() * 0.5f32
+    let span: f32 = if w < h { w.to_f32() } else { h.to_f32() }
+
+    match preset {
+        .FractalTree => {
+            lsys_branch(mut ps, w, h, cx, h.to_f32() * 0.88f32, span * 0.24f32, -1.5707963f32, 0.44f32, 7u32, r, g, b, a)
+        },
+        .Fern => {
+            lsys_branch(mut ps, w, h, cx, h.to_f32() * 0.90f32, span * 0.22f32, -1.42f32, 0.62f32, 7u32, r, g, b, a)
+        },
+        .KochSnowflake => {
+            let rad: f32 = span * 0.36f32
+            let p0x: f32 = cx; let p0y: f32 = cy - rad
+            let p1x: f32 = cx + rad * 0.8660254f32; let p1y: f32 = cy + rad * 0.5f32
+            let p2x: f32 = cx - rad * 0.8660254f32; let p2y: f32 = cy + rad * 0.5f32
+            lsys_koch(mut ps, w, h, p0x, p0y, p1x, p1y, 3u32, r, g, b, a)
+            lsys_koch(mut ps, w, h, p1x, p1y, p2x, p2y, 3u32, r, g, b, a)
+            lsys_koch(mut ps, w, h, p2x, p2y, p0x, p0y, 3u32, r, g, b, a)
+        },
+        .DragonCurve => {
+            lsys_dragon(mut ps, w, h, cx - span * 0.28f32, cy, cx + span * 0.28f32, cy, 1.0f32, 9u32, r, g, b, a)
+        },
+    }
+
+    Layer {
+        name: "L-System: ${lsystem_preset_name(preset)}",
+        visible: true,
+        opacity: 255u8,
+        width: w,
+        height: h,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        pixels,
+    }
+}
