@@ -1054,7 +1054,7 @@ test "shape tool draws square circle and triangle layers with undo and tool orde
     let decoded: Vec<Tool> = decode_tool_order(encoded.view_of())
     assert decoded.len() == order.len()
     assert decoded[0] == order[0]
-    assert decoded[decoded.len() - 1u64] == Tool.CopyPen
+    assert decoded[decoded.len() - 1u64] == Tool.FrameDivider
 }
 
 
@@ -1637,4 +1637,69 @@ test "import abr v6 packbits and gimp gbr brushes into model" {
     update(mut m, .ImportCustomBrushBytes("Fallback", move gbr))
     assert Model.custom_brush_count(m) == 2u64
     assert m.custom_brushes[1u64].name == "Star"
+}
+
+test "comic studio animation timeline timelapse and bloodshot fx work cleanly" {
+    let m = Model.init(Document.blank(64u32, 64u32))
+
+    // Milestone 13: Comic Studio Persona + panel presets + slicing + reference eyedropper
+    update(mut m, .SelectPersona(.Comic))
+    assert m.persona == Persona.Comic
+    update(mut m, .ApplyComicPreset(.Grid2x2))
+    assert m.comic_panels.len() == 4u64
+    update(mut m, .SelectTool(.FrameDivider))
+    update(mut m, .PointerDown(32i64, 4i64))
+    update(mut m, .PointerUp(32i64, 60i64))
+    assert m.comic_panels.len() >= 4u64
+    let ref_px: Vec<u8> = [215u8, 38u8, 61u8, 255u8, 10u8, 20u8, 30u8, 255u8]
+    let (rr, rg, rb, ra) = sample_ref_rgba(ref_px.view_of(), 2u32, 1u32, 0.1f32, 0.5f32, false)
+    assert rr == 215u8 && rg == 38u8 && rb == 61u8 && ra == 255u8
+
+    // Milestone 14: Animation Studio Persona (Keyframe Timeline + optional Frame-by-Frame) + time-lapse
+    update(mut m, .SelectPersona(.Animation))
+    assert m.persona == Persona.Animation && m.anim_open && m.anim_mode == AnimTimelineMode.Keyframes
+    // Keyframe PosX (0 -> 100) and Opacity (255 -> 55) across 0ms..1000ms and scrub to midpoint 500ms
+    update(mut m, .AnimSeekMs(0u64))
+    update(mut m, .AnimAddAllKeyframes)
+    update(mut m, .AnimSeekMs(1000u64))
+    m.document.layers[m.document.active_layer].offset_x = 100i32
+    m.document.layers[m.document.active_layer].opacity = 55u8
+    update(mut m, .AnimAddAllKeyframes)
+    update(mut m, .AnimSeekMs(500u64))
+    assert m.document.layers[m.document.active_layer].offset_x == 50i32
+    assert m.document.layers[m.document.active_layer].opacity == 155u8
+    update(mut m, .SetAnimMode(.FrameByFrame))
+    assert m.anim_frames.len() == 1u64
+    update(mut m, .AnimAddFrame)
+    assert m.anim_frames.len() == 2u64
+    assert m.anim_onion_skin
+    update(mut m, .AnimToggleOnionSkin)
+    assert !m.anim_onion_skin
+    update(mut m, .AnimToggleOnionSkin)
+    assert m.anim_onion_skin
+    let (pb, nb) = Model.anim_prev_next_rgba(m)
+    assert pb.len() == 64u64 * 64u64 * 4u64 || nb.len() == 64u64 * 64u64 * 4u64
+    update(mut m, .AnimBuildSpriteSheet)
+    assert m.document.width == 128u32 && m.tabs.len() >= 2u64
+
+    update(mut m, .SelectTool(.Brush))
+    update(mut m, .PointerDown(10i64, 10i64))
+    update(mut m, .PointerMove(28i64, 24i64))
+    update(mut m, .PointerUp(28i64, 24i64))
+    assert m.timelapse_log.len() >= 1u64
+    let layers_before_tl: u64 = m.document.layers.len()
+    update(mut m, .RenderTimelapseReplay)
+    assert m.document.layers.len() == layers_before_tl + 1u64
+
+    // Milestone 15: Check Animation QA, 2.5D Camera, 3D Deform, Living Artwork HTML
+    update(mut m, .RunAnimQaCheck)
+    let layers_before_25d: u64 = m.document.layers.len()
+    update(mut m, .Render25DCamera(0.35f32, -0.15f32, 0.55f32))
+    assert m.document.layers.len() == layers_before_25d + 1u64
+    let layers_before_3d: u64 = m.document.layers.len()
+    let rev_before_3d: u64 = Model.revision(m)
+    update(mut m, .Apply3DDeform(.Cylinder, 0.72f32))
+    assert m.document.layers.len() == layers_before_3d && Model.revision(m) > rev_before_3d
+    let html: Vec<u8> = export_living_artwork_html(m.anim_frames.view_of(), m.document, m.anim_fps, "TestArt")
+    assert html.len() > 200u64
 }

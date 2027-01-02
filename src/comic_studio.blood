@@ -1,0 +1,199 @@
+/// Milestone 13: Workspace & Comic Studio
+/// - Frame Divider (Panel Cutter) with customizable gutters, border thickness, and automatic panel masking
+/// - Built-in Floating Reference Window helpers (horizontal flip + direct pixel sampling)
+namespace vampix
+
+@derive(Eq, Show, Copy)
+pub enum ComicLayoutPreset {
+    Grid2x2,
+    Grid3x2,
+    Manga4Koma,
+    ActionSplit,
+}
+
+@derive(Show, Copy)
+pub struct ComicPanel {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+/// Generates a starter set of comic panels for a `doc_w x doc_h` page with `margin` and `gutter`.
+pub fn comic_panels_for_preset(preset: ComicLayoutPreset, doc_w: u32, doc_h: u32, req_margin: u32, req_gutter: u32) -> Vec<ComicPanel> {
+    let out: Vec<ComicPanel> = []
+    let min_dim: u32 = if doc_w < doc_h { doc_w } else { doc_h }
+    if min_dim < 16u32 { return out }
+    let max_m: u32 = min_dim / 10u32
+    let margin: u32 = if req_margin > max_m { max_m } else { req_margin }
+    let inner_w: u32 = doc_w - margin * 2u32
+    let inner_h: u32 = doc_h - margin * 2u32
+    let max_g: u32 = (if inner_w < inner_h { inner_w } else { inner_h }) / 6u32
+    let gutter: u32 = if req_gutter > max_g { max_g } else { req_gutter }
+    match preset {
+        .Grid2x2 => {
+            if inner_w <= gutter + 8u32 || inner_h <= gutter + 8u32 { return out }
+            let pw: u32 = (inner_w - gutter) / 2u32
+            let ph: u32 = (inner_h - gutter) / 2u32
+            out.push(ComicPanel { x: margin, y: margin, w: pw, h: ph })
+            out.push(ComicPanel { x: margin + pw + gutter, y: margin, w: inner_w - pw - gutter, h: ph })
+            out.push(ComicPanel { x: margin, y: margin + ph + gutter, w: pw, h: inner_h - ph - gutter })
+            out.push(ComicPanel { x: margin + pw + gutter, y: margin + ph + gutter, w: inner_w - pw - gutter, h: inner_h - ph - gutter })
+        },
+        .Grid3x2 => {
+            if inner_w <= gutter + 8u32 || inner_h <= gutter * 2u32 + 12u32 { return out }
+            let pw: u32 = (inner_w - gutter) / 2u32
+            let ph: u32 = (inner_h - gutter * 2u32) / 3u32
+            for row in 0u32..3u32 {
+                let ry: u32 = margin + row * (ph + gutter)
+                let rh: u32 = if row == 2u32 { margin + inner_h - ry } else { ph }
+                out.push(ComicPanel { x: margin, y: ry, w: pw, h: rh })
+                out.push(ComicPanel { x: margin + pw + gutter, y: ry, w: inner_w - pw - gutter, h: rh })
+            }
+        },
+        .Manga4Koma => {
+            if inner_h <= gutter * 3u32 + 16u32 { return out }
+            let ph: u32 = (inner_h - gutter * 3u32) / 4u32
+            let kw: u32 = if inner_w > (inner_h * 2u32) / 3u32 { (inner_h * 2u32) / 3u32 } else { inner_w }
+            let kx: u32 = (doc_w - kw) / 2u32
+            for row in 0u32..4u32 {
+                let ry: u32 = margin + row * (ph + gutter)
+                let rh: u32 = if row == 3u32 { margin + inner_h - ry } else { ph }
+                out.push(ComicPanel { x: kx, y: ry, w: kw, h: rh })
+            }
+        },
+        .ActionSplit => {
+            if inner_w <= gutter + 8u32 || inner_h <= gutter * 2u32 + 12u32 { return out }
+            let top_h: u32 = (inner_h * 35u32) / 100u32
+            let mid_h: u32 = (inner_h * 30u32) / 100u32
+            let bot_y: u32 = margin + top_h + gutter + mid_h + gutter
+            let bot_h: u32 = if margin + inner_h > bot_y { margin + inner_h - bot_y } else { 16u32 }
+            let pw: u32 = (inner_w - gutter) / 2u32
+            out.push(ComicPanel { x: margin, y: margin, w: inner_w, h: top_h })
+            out.push(ComicPanel { x: margin, y: margin + top_h + gutter, w: pw, h: mid_h })
+            out.push(ComicPanel { x: margin + pw + gutter, y: margin + top_h + gutter, w: inner_w - pw - gutter, h: mid_h })
+            out.push(ComicPanel { x: margin, y: bot_y, w: inner_w, h: bot_h })
+        },
+    }
+    out
+}
+
+/// Slices any comic panels intersected by the cut line `(x0, y0) -> (x1, y1)` along the dominant axis
+/// (horizontal cut if `|dx| >= |dy|`, vertical cut otherwise) with `gutter` spacing between child panels.
+pub fn slice_comic_panels(panels: [ComicPanel], x0: i64, y0: i64, x1: i64, y1: i64, gutter: u32) -> Vec<ComicPanel> {
+    let out: Vec<ComicPanel> = []
+    let dx: i64 = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let dy: i64 = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+    let horiz: bool = dx >= dy
+    let cut_y: i64 = (y0 + y1) / 2i64
+    let cut_x: i64 = (x0 + x1) / 2i64
+    let min_x: i64 = if x0 < x1 { x0 } else { x1 }
+    let max_x: i64 = if x0 > x1 { x0 } else { x1 }
+    let min_y: i64 = if y0 < y1 { y0 } else { y1 }
+    let max_y: i64 = if y0 > y1 { y0 } else { y1 }
+    let half_g: i64 = (gutter / 2u32).to_i64()
+    let rem_g: i64 = gutter.to_i64() - half_g
+
+    for i in 0u64..panels.len() {
+        let p: ComicPanel = panels[i]
+        let px0: i64 = p.x.to_i64()
+        let py0: i64 = p.y.to_i64()
+        let px1: i64 = px0 + p.w.to_i64()
+        let py1: i64 = py0 + p.h.to_i64()
+        if horiz {
+            let overlaps_x: bool = max_x >= px0 && min_x <= px1
+            let inside_y: bool = cut_y > py0 + half_g + 8i64 && cut_y < py1 - rem_g - 8i64
+            if overlaps_x && inside_y {
+                let top_h: u32 = (cut_y - half_g - py0).to_u32()
+                let bot_y: u32 = (cut_y + rem_g).to_u32()
+                let bot_h: u32 = (py1 - (cut_y + rem_g)).to_u32()
+                out.push(ComicPanel { x: p.x, y: p.y, w: p.w, h: top_h })
+                out.push(ComicPanel { x: p.x, y: bot_y, w: p.w, h: bot_h })
+            } else {
+                out.push(p)
+            }
+        } else {
+            let overlaps_y: bool = max_y >= py0 && min_y <= py1
+            let inside_x: bool = cut_x > px0 + half_g + 8i64 && cut_x < px1 - rem_g - 8i64
+            if overlaps_y && inside_x {
+                let left_w: u32 = (cut_x - half_g - px0).to_u32()
+                let right_x: u32 = (cut_x + rem_g).to_u32()
+                let right_w: u32 = (px1 - (cut_x + rem_g)).to_u32()
+                out.push(ComicPanel { x: p.x, y: p.y, w: left_w, h: p.h })
+                out.push(ComicPanel { x: right_x, y: p.y, w: right_w, h: p.h })
+            } else {
+                out.push(p)
+            }
+        }
+    }
+    out
+}
+
+/// Renders crisp comic panel borders into a transparent RGBA layer AND builds a matching
+/// interior panel raster mask (255 inside panels, 0 in gutters/margins) for clean panel masking.
+pub fn render_comic_frame_layer(
+    panels: [ComicPanel],
+    doc_w: u32,
+    doc_h: u32,
+    border_w: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> (Layer, Vec<u8>) {
+    let npix: u64 = doc_w.to_u64() * doc_h.to_u64()
+    let pixels: Vec<u8> = Vec.filled(npix * 4u64, 0u8)
+    let mask: Vec<u8> = Vec.filled(npix, 0u8)
+    let bw: u32 = if border_w < 1u32 { 1u32 } else if border_w > 24u32 { 24u32 } else { border_w }
+
+    for i in 0u64..panels.len() {
+        let p: ComicPanel = panels[i]
+        let x0: u32 = if p.x < doc_w { p.x } else { doc_w }
+        let y0: u32 = if p.y < doc_h { p.y } else { doc_h }
+        let x1: u32 = if p.x + p.w < doc_w { p.x + p.w } else { doc_w }
+        let y1: u32 = if p.y + p.h < doc_h { p.y + p.h } else { doc_h }
+        for y in y0..y1 {
+            let row: u64 = y.to_u64() * doc_w.to_u64()
+            let on_y_edge: bool = (y - y0) < bw || (y1 - 1u32 - y) < bw
+            for x in x0..x1 {
+                let idx: u64 = row + x.to_u64()
+                mask[idx] = 255u8
+                let on_x_edge: bool = (x - x0) < bw || (x1 - 1u32 - x) < bw
+                if on_y_edge || on_x_edge {
+                    let off: u64 = idx * 4u64
+                    pixels[off] = r
+                    pixels[off + 1u64] = g
+                    pixels[off + 2u64] = b
+                    pixels[off + 3u64] = 255u8
+                }
+            }
+        }
+    }
+
+    let layer = Layer {
+        name: "Comic Panels (${panels.len()})",
+        visible: true,
+        opacity: 255u8,
+        width: doc_w,
+        height: doc_h,
+        offset_x: 0i32,
+        offset_y: 0i32,
+        pixels,
+    }
+    (layer, mask)
+}
+
+/// Samples a pixel from a floating reference image (supports horizontal flip).
+pub fn sample_ref_rgba(rgba: [u8], w: u32, h: u32, nx: f32, ny: f32, flip_h: bool) -> (u8, u8, u8, u8) {
+    if w == 0u32 || h == 0u32 || rgba.len() < w.to_u64() * h.to_u64() * 4u64 {
+        return (0u8, 0u8, 0u8, 0u8)
+    }
+    let ux: f32 = if nx < 0.0f32 { 0.0f32 } else if nx > 0.9999f32 { 0.9999f32 } else { nx }
+    let uy: f32 = if ny < 0.0f32 { 0.0f32 } else if ny > 0.9999f32 { 0.9999f32 } else { ny }
+    let fx: f32 = if flip_h { 1.0f32 - ux } else { ux }
+    let px: u64 = (fx * w.to_f32()).to_i64().to_u64()
+    let py: u64 = (uy * h.to_f32()).to_i64().to_u64()
+    let cx: u64 = if px >= w.to_u64() { w.to_u64() - 1u64 } else { px }
+    let cy: u64 = if py >= h.to_u64() { h.to_u64() - 1u64 } else { py }
+    let off: u64 = (cy * w.to_u64() + cx) * 4u64
+    (rgba[off], rgba[off + 1u64], rgba[off + 2u64], rgba[off + 3u64])
+}

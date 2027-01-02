@@ -6,7 +6,7 @@ set -euo pipefail
 #   ./installer/linux/build-linux-packages.sh [all|build|deb|rpm]
 
 MODE="${1:-all}"
-VERSION="0.4.4"
+VERSION="0.7.2"
 ARCH_DEB="amd64"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST="$ROOT/dist"
@@ -66,7 +66,7 @@ build_linux_binary() {
     if [[ -z "$BLOOD_BIN" ]]; then
         for cand in \
             "$HOME/.local/bin/blood" \
-            "$ROOT/.tools/blood-0.0.25-linux/bin/blood" \
+            "$ROOT/.tools/blood-0.0.30-linux/bin/blood" \
             "/usr/local/bin/blood"; do
             if [[ -x "$cand" ]]; then
                 BLOOD_BIN="$cand"
@@ -76,13 +76,13 @@ build_linux_binary() {
     fi
 
     if [[ -z "$BLOOD_BIN" ]]; then
-        local linux_dir="$HOME/.local/share/vampix-blood-0.0.25-linux"
-        local tgz="$ROOT/.tools/blood-0.0.25-linux-x86_64.tar.gz"
+        local linux_dir="$HOME/.local/share/vampix-blood-0.0.30-linux"
+        local tgz="$ROOT/.tools/blood-0.0.30-linux-x86_64.tar.gz"
         local expected_sha="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
-        local url="https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz"
+        local url="https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz"
         mkdir -p "$ROOT/.tools"
         if [[ ! -f "$tgz" ]]; then
-            echo "=== Downloading Blood 0.0.25 Linux x86_64 toolchain ==="
+            echo "=== Downloading Blood 0.0.30 Linux x86_64 toolchain ==="
             curl -fL "$url" -o "$tgz"
         fi
         if [[ ! -x "$linux_dir/bin/blood" && ! -x "$linux_dir/blood" ]]; then

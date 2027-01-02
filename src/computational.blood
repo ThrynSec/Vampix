@@ -151,12 +151,68 @@ pub fn compute_live_stack_layer(doc: Document, op: StackOperator) -> Layer {
     }
 }
 
+/// Estimates translational (dx, dy) shift to align `mov_layer` onto `ref_layer`
+/// using subsampled luminance SAD (handles handheld jitter in HDR/Focus/Astro stacks).
+pub fn estimate_layer_shift(ref_layer: Layer, mov_layer: Layer, max_shift: i32) -> (i32, i32) {
+    let w: i64 = if ref_layer.width < mov_layer.width { ref_layer.width.to_i64() } else { mov_layer.width.to_i64() }
+    let h: i64 = if ref_layer.height < mov_layer.height { ref_layer.height.to_i64() } else { mov_layer.height.to_i64() }
+    if w < 16i64 || h < 16i64 || max_shift <= 0i32 { return (0i32, 0i32) }
+    let step: i64 = if w > 256i64 { w / 32i64 } else { 4i64 }
+    let ms: i64 = if max_shift > 16i32 { 16i64 } else { max_shift.to_i64() }
+    let best_dx: i32 = 0i32
+    let best_dy: i32 = 0i32
+    let best_err: u64 = 18446744073709551615u64
+    let dy: i64 = -ms
+    while dy <= ms {
+        let dx: i64 = -ms
+        while dx <= ms {
+            let err: u64 = 0u64
+            let y: i64 = ms
+            while y < h - ms {
+                let x: i64 = ms
+                while x < w - ms {
+                    let (r0, g0, b0, _) = layer_sample_doc(ref_layer, x, y)
+                    let (r1, g1, b1, _) = layer_sample_doc(mov_layer, x + dx, y + dy)
+                    let l0: i64 = (r0.to_i64() + g0.to_i64() * 2i64 + b0.to_i64()) >> 2i64
+                    let l1: i64 = (r1.to_i64() + g1.to_i64() * 2i64 + b1.to_i64()) >> 2i64
+                    let d: i64 = l0 - l1
+                    err += (if d < 0i64 { -d } else { d }).to_u64()
+                    x += step
+                }
+                y += step
+            }
+            if err < best_err {
+                best_err = err
+                best_dx = dx.to_i32()
+                best_dy = dy.to_i32()
+            }
+            dx += 2i64
+        }
+        dy += 2i64
+    }
+    (best_dx, best_dy)
+}
+
 /// HDR Merge: Mertens-style exposure-well-exposedness fusion across visible pixel layers.
 pub fn compute_hdr_merge_layer(doc: Document) -> Layer {
     let dw: u32 = doc.width
     let dh: u32 = doc.height
     let out: Vec<u8> = Vec.filled(dw.to_u64() * dh.to_u64() * 4u64, 0u8)
     let nlayers: u64 = doc.layers.len()
+    let shift_x: Vec<i32> = Vec.filled(nlayers, 0i32)
+    let shift_y: Vec<i32> = Vec.filled(nlayers, 0i32)
+    let ref_idx: Option<u64> = for li in 0u64..nlayers {
+        if doc.layers[li].visible && doc.layers[li].kind == .Pixel { break .Some(li) }
+    } else { .None }
+    if ref_idx is .Some(ri) {
+        for li in 0u64..nlayers {
+            if li != ri && doc.layers[li].visible && doc.layers[li].kind == .Pixel {
+                let (dx, dy) = estimate_layer_shift(doc.layers[ri], doc.layers[li], 10i32)
+                shift_x[li] = dx
+                shift_y[li] = dy
+            }
+        }
+    }
 
     for y in 0u32..dh {
         let yi: i64 = y.to_i64()
@@ -166,7 +222,7 @@ pub fn compute_hdr_merge_layer(doc: Document) -> Layer {
             let wr: f32 = 0.0f32; let wg: f32 = 0.0f32; let wb: f32 = 0.0f32; let wsum: f32 = 0.0f32
             for li in 0u64..nlayers {
                 if !doc.layers[li].visible || doc.layers[li].kind != .Pixel { continue }
-                let (r, g, b, a) = layer_sample_doc(doc.layers[li], xi, yi)
+                let (r, g, b, a) = layer_sample_doc(doc.layers[li], xi + shift_x[li].to_i64(), yi + shift_y[li].to_i64())
                 if a == 0u8 { continue }
                 let rf: f32 = r.to_u64().to_f32() / 255.0f32
                 let gf: f32 = g.to_u64().to_f32() / 255.0f32

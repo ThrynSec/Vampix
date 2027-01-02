@@ -398,3 +398,76 @@ pub fn encode_export_slice(doc: Document, slice: ExportSlice, quality: u32) -> R
     }
     encode_image_format(final_doc, slice.format, quality)
 }
+
+priv fn dng_u16(b: [u8], pos: u64, le: bool) -> u16 {
+    if pos + 2u64 > b.len() { return 0u16 }
+    if le {
+        (b[pos].to_u32() | (b[pos + 1u64].to_u32() << 8u32)).to_u16()
+    } else {
+        ((b[pos].to_u32() << 8u32) | b[pos + 1u64].to_u32()).to_u16()
+    }
+}
+
+priv fn dng_u32(b: [u8], pos: u64, le: bool) -> u32 {
+    if pos + 4u64 > b.len() { return 0u32 }
+    if le {
+        b[pos].to_u32() | (b[pos + 1u64].to_u32() << 8u32) | (b[pos + 2u64].to_u32() << 16u32) | (b[pos + 3u64].to_u32() << 24u32)
+    } else {
+        (b[pos].to_u32() << 24u32) | (b[pos + 1u64].to_u32() << 16u32) | (b[pos + 2u64].to_u32() << 8u32) | b[pos + 3u64].to_u32()
+    }
+}
+
+/// Pure-Blood uncompressed TIFF/DNG Bayer RAW decoder (Little-Endian `II*` and Big-Endian `MM*`).
+/// Parses IFD0 (`ImageWidth`, `ImageLength`, `BitsPerSample`, `Compression == 1`, `StripOffsets`),
+/// extracts 8-bit or 16-bit Bayer CFA data, and runs `demosaic_bayer_rggb`.
+pub fn decode_dng_raw(bytes: [u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() < 16u64 { return .None }
+    let le: bool = if bytes[0] == 'I' && bytes[1] == 'I' {
+        true
+    } else if bytes[0] == 'M' && bytes[1] == 'M' {
+        false
+    } else {
+        return .None
+    }
+    if dng_u16(bytes, 2u64, le) != 42u16 { return .None }
+    let ifd_off: u64 = dng_u32(bytes, 4u64, le).to_u64()
+    if ifd_off + 2u64 > bytes.len() { return .None }
+    let num_entries: u64 = dng_u16(bytes, ifd_off, le).to_u64()
+    let w: u32 = 0u32
+    let h: u32 = 0u32
+    let bps: u32 = 8u32
+    let comp: u32 = 1u32
+    let strip_off: u64 = 0u64
+    for i in 0u64..num_entries {
+        let ep: u64 = ifd_off + 2u64 + i * 12u64
+        if ep + 12u64 > bytes.len() { break }
+        let tag: u16 = dng_u16(bytes, ep, le)
+        let ftype: u16 = dng_u16(bytes, ep + 2u64, le)
+        let val: u32 = if ftype == 3u16 { dng_u16(bytes, ep + 8u64, le).to_u32() } else { dng_u32(bytes, ep + 8u64, le) }
+        match tag {
+            256u16 => { w = val },
+            257u16 => { h = val },
+            258u16 => { bps = val },
+            259u16 => { comp = val },
+            273u16 => { strip_off = val.to_u64() },
+            _ => {},
+        }
+    }
+    if comp != 1u32 || w < 4u32 || h < 4u32 || w > 8192u32 || h > 8192u32 || strip_off == 0u64 { return .None }
+    let npix: u64 = w.to_u64() * h.to_u64()
+    let bayer: Vec<u8> = Vec.filled(npix, 0u8)
+    if bps <= 8u32 {
+        if strip_off + npix > bytes.len() { return .None }
+        for i in 0u64..npix { bayer[i] = bytes[strip_off + i] }
+    } else if bps <= 16u32 {
+        if strip_off + npix * 2u64 > bytes.len() { return .None }
+        for i in 0u64..npix {
+            let v16: u16 = dng_u16(bytes, strip_off + i * 2u64, le)
+            bayer[i] = (v16 >> 8u16).to_u8()
+        }
+    } else {
+        return .None
+    }
+    let rgba: Vec<u8> = demosaic_bayer_rggb(bayer.view_of(), w, h)
+    .Some((w, h, rgba))
+}

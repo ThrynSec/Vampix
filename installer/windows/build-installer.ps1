@@ -45,7 +45,7 @@ Invoke-SignExe $exe
 
 $stage = Join-Path $root 'dist\win-payload-stage'
 $payloadZip = Join-Path $root 'dist\payload.zip'
-$outSetup = Join-Path $root 'dist\Vampix-Setup-0.4.4-x64.exe'
+$outSetup = Join-Path $root 'dist\Vampix-Setup-0.7.2-x64.exe'
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 if (Test-Path $payloadZip) { Remove-Item -Force $payloadZip }

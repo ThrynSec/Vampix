@@ -252,6 +252,7 @@ pub fn tool_tooltip_label(t: Tool) -> str {
         .LassoFill => "Lasso Fill (One-stroke silhouette fill)",
         .LassoEraser => "Lasso Eraser (One-stroke silhouette erase)",
         .CopyPen => "Copy Pen (Freehand cutout to new layer)",
+        .FrameDivider => "Frame Divider / Comic Panel Cutter",
     }
 }
 
@@ -281,6 +282,7 @@ pub fn tool_hint_text(t: Tool) -> str {
         .LassoFill => "Draw a freehand loop to instantly fill the enclosed shape with foreground color",
         .LassoEraser => "Draw a freehand loop to instantly erase the enclosed shape to transparency",
         .CopyPen => "Draw a freehand loop to copy the enclosed region onto a new layer",
+        .FrameDivider => "Drag across a comic panel to slice it with a gutter  |  Use presets above to build page layouts",
     }
 }
 
@@ -307,6 +309,7 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             .LassoFill => ui.Color.from_rgb(0x81c784u32, 1.0),
             .LassoEraser => ui.Color.from_rgb(0xf48fb1u32, 1.0),
             .CopyPen => ui.Color.from_rgb(0x4fc3f7u32, 1.0),
+            .FrameDivider => ui.Color.from_rgb(0xffb74du32, 1.0),
         }
     }
     let st = ui.canvas.StrokeStyle { width: 1.7f32 * s, ink, caps: ui.CAP_ROUND }
@@ -499,6 +502,16 @@ pub fn draw_tool_icon(t: Tool, mut c: ui.canvas.Ctx, sz: f32, active: bool) {
             c.arc(ui.canvas.Pt.new(8.0f32 * s, 8.5f32 * s), 4.2f32 * s, 0.0f32, 6.2831853f32, thin)
             c.arc(ui.canvas.Pt.new(12.0f32 * s, 11.5f32 * s), 4.2f32 * s, 0.0f32, 6.2831853f32, st)
         },
+        .FrameDivider => {
+            // Comic page frame sliced into 3 panels
+            let tl = ui.canvas.Pt.new(3.0f32 * s, 3.0f32 * s)
+            let tr = ui.canvas.Pt.new(17.0f32 * s, 3.0f32 * s)
+            let br = ui.canvas.Pt.new(17.0f32 * s, 17.0f32 * s)
+            let bl = ui.canvas.Pt.new(3.0f32 * s, 17.0f32 * s)
+            c.line(tl, tr, st); c.line(tr, br, st); c.line(br, bl, st); c.line(bl, tl, st)
+            c.line(ui.canvas.Pt.new(3.0f32 * s, 9.5f32 * s), ui.canvas.Pt.new(17.0f32 * s, 9.5f32 * s), thin)
+            c.line(ui.canvas.Pt.new(10.0f32 * s, 9.5f32 * s), ui.canvas.Pt.new(10.0f32 * s, 17.0f32 * s), thin)
+        },
     }
 }
 
@@ -555,6 +568,7 @@ pub fn default_tool_order() -> Vec<Tool> {
     out.push(.LassoFill)
     out.push(.LassoEraser)
     out.push(.CopyPen)
+    out.push(.FrameDivider)
     out
 }
 
@@ -565,7 +579,7 @@ pub fn tool_to_byte(t: Tool) -> u8 {
         .SelectionBrush => 9u8, .FloodSelect => 10u8, .ColorPicker => 11u8,
         .Text => 12u8, .Shape => 13u8, .FloodFill => 14u8, .Gradient => 15u8,
         .Smudge => 16u8, .BlurBrush => 17u8, .DodgeBurn => 18u8, .Clone => 19u8, .Healing => 20u8,
-        .Pen => 21u8, .LassoFill => 22u8, .LassoEraser => 23u8, .CopyPen => 24u8,
+        .Pen => 21u8, .LassoFill => 22u8, .LassoEraser => 23u8, .CopyPen => 24u8, .FrameDivider => 25u8,
     }
 }
 
@@ -577,7 +591,7 @@ pub fn byte_to_tool(b: u8) -> Option<Tool> {
         12u8 => .Some(.Text), 13u8 => .Some(.Shape), 14u8 => .Some(.FloodFill), 15u8 => .Some(.Gradient),
         16u8 => .Some(.Smudge), 17u8 => .Some(.BlurBrush), 18u8 => .Some(.DodgeBurn),
         19u8 => .Some(.Clone), 20u8 => .Some(.Healing), 21u8 => .Some(.Pen),
-        22u8 => .Some(.LassoFill), 23u8 => .Some(.LassoEraser), 24u8 => .Some(.CopyPen), _ => .None,
+        22u8 => .Some(.LassoFill), 23u8 => .Some(.LassoEraser), 24u8 => .Some(.CopyPen), 25u8 => .Some(.FrameDivider), _ => .None,
     }
 }
 

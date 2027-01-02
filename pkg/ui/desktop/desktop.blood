@@ -39,48 +39,48 @@ pub enum Error {
 @derive(Eq, Show)
 pub struct OpenFileOptions {
     /// Optional window title for the picker dialog.
-    title: Option<str> = .None,
+    pub title: Option<str> = .None,
     /// Optional label for the confirm button.
-    prompt: Option<str> = .None,
+    pub prompt: Option<str> = .None,
     /// Optional starting directory path.
-    directory: Option<str> = .None,
+    pub directory: Option<str> = .None,
     /// Allow selecting regular files.
-    can_choose_files: bool = true,
+    pub can_choose_files: bool = true,
     /// Allow selecting directories.
-    can_choose_directories: bool = false,
+    pub can_choose_directories: bool = false,
     /// Allow selecting more than one item.
-    allows_multiple: bool = false,
+    pub allows_multiple: bool = false,
     /// Allowed bare filename extensions without `.`, whitespace, controls, or path separators (empty allows any type).
-    allowed_extensions: Vec<str> = [],
+    pub allowed_extensions: Vec<str> = [],
 }
 
 /// Options for `save_file`.
 @derive(Eq, Show)
 pub struct SaveFileOptions {
     /// Optional window title for the save dialog.
-    title: Option<str> = .None,
+    pub title: Option<str> = .None,
     /// Optional label for the confirm button.
-    prompt: Option<str> = .None,
+    pub prompt: Option<str> = .None,
     /// Optional starting directory path.
-    directory: Option<str> = .None,
+    pub directory: Option<str> = .None,
     /// Optional suggested filename.
-    default_name: Option<str> = .None,
+    pub default_name: Option<str> = .None,
     /// Allowed bare filename extensions without `.`, whitespace, controls, or path separators (empty allows any type).
-    allowed_extensions: Vec<str> = [],
+    pub allowed_extensions: Vec<str> = [],
 }
 
 /// Content for a local desktop notification.
 @derive(Eq, Show)
 pub struct Notification {
     /// Primary notification heading.
-    title: str,
+    pub title: str,
     /// Main notification message text.
-    body: str,
+    pub body: str,
     /// Optional secondary heading line.
-    subtitle: Option<str> = .None,
+    pub subtitle: Option<str> = .None,
     /// Optional non-empty identifier returned by `poll_notification_click` when clicked.
     /// When `.None`, the host assigns a generated identifier.
-    identifier: Option<str> = .None,
+    pub identifier: Option<str> = .None,
 }
 
 /// Capability-gated host service for optional desktop integrations.
@@ -105,8 +105,7 @@ pub service Host {
     fn clipboard_read_files() -> Vec<str> fails { Error }
     /// Writes a non-empty list of file paths to the system clipboard, replacing prior contents.
     fn clipboard_write_files(paths: [str]) fails { Error }
-    /// Reads PNG bytes, or Windows DIB image data wrapped as BMP, from the system clipboard.
-    /// macOS converts TIFF to PNG. Returns `.None` when no supported image is present.
+    /// Reads PNG bytes from the system clipboard (converting TIFF on macOS), or `.None` when absent.
     fn clipboard_read_png() -> Option<Vec<u8>> fails { Error }
     /// Writes non-empty PNG bytes (up to `MAX_CLIPBOARD_PNG_BYTES`) to the system clipboard.
     fn clipboard_write_png(png: [u8]) fails { Error }
@@ -162,8 +161,7 @@ pub fn clipboard_write_files(paths: [str]) needs { Host } fails { Error } {
     Host.clipboard_write_files(paths)?
 }
 
-/// Reads supported image bytes from the system clipboard through the active `Host`.
-/// The returned bytes may be PNG or BMP depending on the host clipboard format.
+/// Reads PNG image bytes from the system clipboard through the active `Host`.
 pub fn clipboard_read_png() -> Option<Vec<u8>> needs { Host } fails { Error } {
     Host.clipboard_read_png()?
 }

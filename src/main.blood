@@ -175,6 +175,7 @@ pub enum Action {
     ToolDragCancel,
     ToggleTheme,
     SetTheme(StudioTheme),
+    SetLanguage(AppLang),
     OpenPreferences,
     SetBackdropGray(u8),
     SetUiGamma(u8),
@@ -188,6 +189,8 @@ pub enum Action {
     LeftSplitMove(f32),
     RightSplitStart(f32),
     RightSplitMove(f32),
+    LayersSplitStart(f32),
+    LayersSplitMove(f32),
     SetStudioPreset(StudioPreset),
     SetTopStudioTab(u8),
     ToggleTopStudio,
@@ -209,6 +212,18 @@ pub enum Action {
     DeleteSelection,
     FinishTextEdit,
     StepBlendMode(i32),
+    SetBlendMode(BlendMode),
+    ToggleBlendPicker,
+    OpenLayerCtx(u64, f32, f32),
+    CloseLayerCtx,
+    CopyLayer(u64),
+    CutLayer(u64),
+    PasteCopiedLayer,
+    ToggleLayerLocked(u64),
+    MergeLayerDown(u64),
+    MergeLayerUp(u64),
+    FlattenAllLayers,
+    MakeLayerMask(u64),
     AddRasterMask,
     RemoveRasterMask,
     ToggleEditMask,
@@ -296,6 +311,47 @@ pub enum Action {
     ToggleSelectionLayerMode,
     ExportBrushPaletteQr,
     RecoverAutosave,
+    // Milestone 13: Floating Reference Window & Comic Panel Studio
+    ToggleRefWindow,
+    OpenRefImage,
+    PinCanvasAsRef,
+    RefWinDragStart(f32, f32),
+    RefWinDragMove(f32, f32),
+    RefWinPick(f32, f32),
+    RefWinZoom(f32),
+    RefWinFlipH,
+    ApplyComicPreset(ComicLayoutPreset),
+    SetComicGutter(u32),
+    SetComicBorderW(u32),
+    CommitComicPanels,
+    ClearComicPanels,
+    // Milestone 14: 2D Animation Timeline (Keyframe & Frame-by-Frame) & Time-Lapse
+    ToggleAnimTimeline,
+    SetAnimMode(AnimTimelineMode),
+    AnimSeekMs(u64),
+    AnimStepMs(i64),
+    AnimSetDurationMs(u64),
+    AnimAddKeyframe(AnimProp),
+    AnimAddAllKeyframes,
+    AnimDeleteKeyframe(AnimProp),
+    AnimCycleKeyframeEasing(u64, AnimProp, u64),
+    AnimCycleDefaultEasing,
+    AnimAddFrame,
+    AnimDuplicateFrame,
+    AnimDeleteFrame,
+    AnimSelectFrame(u64),
+    AnimStepFrame(i32),
+    AnimTogglePlay,
+    AnimSetFps(u32),
+    AnimToggleOnionSkin,
+    AnimBuildSpriteSheet,
+    ToggleTimelapseRec,
+    RenderTimelapseReplay,
+    // Milestone 15: Bloodshot Advanced FX, QA, 2.5D, 3D & Living Artwork
+    RunAnimQaCheck,
+    Render25DCamera,
+    Apply3DDeform(Deform3DMode),
+    ExportLivingArt,
 }
 
 /// Pending native file-dialog request queued by `on_workspace` and handled in `run_app`.
@@ -312,6 +368,8 @@ enum PendingIo {
     ImportBrush,
     LoadSystemFont(u64),
     RecoverAutosave,
+    OpenRefImage,
+    ExportLivingArt,
 }
 
 /// Native window state: domain model plus persistent composited RGBA and
@@ -367,6 +425,9 @@ struct Shell {
     right_dock_w: f32,
     split_drag_start_x: f32,
     split_drag_start_w: f32,
+    layers_panel_h: f32,
+    layers_split_start_y: f32,
+    layers_split_start_h: f32,
     hovered_tool: Option<Tool>,
     hovered_persona: Option<Persona>,
     studio_preset: StudioPreset,
@@ -381,6 +442,13 @@ struct Shell {
     tool_drag_start_x: f32,
     tool_drag_start_y: f32,
     prefs_dirty: bool,
+    lang: AppLang,
+    lang_dirty: bool,
+    wheel_rev: u64,
+    show_blend_picker: bool,
+    layer_ctx_idx: Option<u64>,
+    layer_ctx_x: f32,
+    layer_ctx_y: f32,
     open_menu: TopMenu,
     show_text_vars: bool,
     editing_num: NumericTarget,
@@ -396,6 +464,23 @@ struct Shell {
     renaming_brush: bool,
     brush_rename_field: ui.TextField,
     autosave_rev: u64,
+    // Milestone 13: Floating Reference Window
+    ref_open: bool,
+    ref_img: ui.ImageId,
+    ref_img_dirty: bool,
+    ref_rgba: Vec<u8>,
+    ref_w: u32,
+    ref_h: u32,
+    ref_x: f32,
+    ref_y: f32,
+    ref_zoom: f32,
+    ref_flip_h: bool,
+    ref_drag_sx: f32,
+    ref_drag_sy: f32,
+    ref_drag_ox: f32,
+    ref_drag_oy: f32,
+    // Milestone 14: Animation playback tick
+    anim_last_step_ns: u64,
 }
 
 const FIT_W: f32 = 900.0f32
@@ -682,6 +767,7 @@ fn apply(mut m: Model, action: Action) {
         .ToolDragCancel => {},
         .ToggleTheme => update(mut m, .ToggleTheme),
         .SetTheme(t) => update(mut m, .SetTheme(t)),
+        .SetLanguage(_) => {},
         .OpenPreferences => update(mut m, .OpenPreferencesDialog),
         .SetBackdropGray(g) => update(mut m, .SetBackdropGray(g)),
         .SetUiGamma(g) => update(mut m, .SetUiGamma(g)),
@@ -695,6 +781,8 @@ fn apply(mut m: Model, action: Action) {
         .LeftSplitMove(_) => {},
         .RightSplitStart(_) => {},
         .RightSplitMove(_) => {},
+        .LayersSplitStart(_) => {},
+        .LayersSplitMove(_) => {},
         .SetStudioPreset(_) => {},
         .SetTopStudioTab(_) => {},
         .ToggleTopStudio => {},
@@ -716,6 +804,18 @@ fn apply(mut m: Model, action: Action) {
         .DeleteSelection => update(mut m, .DeleteSelection),
         .FinishTextEdit => update(mut m, .FinishTextEdit),
         .StepBlendMode(d) => update(mut m, .StepActiveBlendMode(d)),
+        .SetBlendMode(bm) => update(mut m, .SetActiveBlendMode(bm)),
+        .ToggleBlendPicker => {},
+        .OpenLayerCtx(_, _, _) => {},
+        .CloseLayerCtx => {},
+        .CopyLayer(i) => update(mut m, .CopyLayer(i)),
+        .CutLayer(i) => update(mut m, .CutLayer(i)),
+        .PasteCopiedLayer => update(mut m, .PasteCopiedLayer),
+        .ToggleLayerLocked(i) => update(mut m, .ToggleLayerLocked(i)),
+        .MergeLayerDown(i) => update(mut m, .MergeLayerDown(i)),
+        .MergeLayerUp(i) => update(mut m, .MergeLayerUp(i)),
+        .FlattenAllLayers => update(mut m, .FlattenAllLayers),
+        .MakeLayerMask(i) => update(mut m, .MakeLayerMask(i)),
         .AddRasterMask => update(mut m, .AddRasterMask),
         .RemoveRasterMask => update(mut m, .RemoveRasterMask),
         .ToggleEditMask => update(mut m, .ToggleEditMask),
@@ -841,15 +941,127 @@ fn apply(mut m: Model, action: Action) {
         .ToggleSelectionLayerMode => update(mut m, .ToggleSelectionLayerMode),
         .ExportBrushPaletteQr => update(mut m, .ExportBrushPaletteQr),
         .RecoverAutosave => {},
+        .ToggleRefWindow => {},
+        .OpenRefImage => {},
+        .PinCanvasAsRef => {},
+        .RefWinDragStart(_, _) => {},
+        .RefWinDragMove(_, _) => {},
+        .RefWinPick(_, _) => {},
+        .RefWinZoom(_) => {},
+        .RefWinFlipH => {},
+        .ApplyComicPreset(p) => update(mut m, .ApplyComicPreset(p)),
+        .SetComicGutter(g) => update(mut m, .SetComicGutter(g)),
+        .SetComicBorderW(bw) => update(mut m, .SetComicBorderW(bw)),
+        .CommitComicPanels => update(mut m, .CommitComicPanels),
+        .ClearComicPanels => update(mut m, .ClearComicPanels),
+        .ToggleAnimTimeline => update(mut m, .ToggleAnimTimeline),
+        .SetAnimMode(mode) => update(mut m, .SetAnimMode(mode)),
+        .AnimSeekMs(ms) => update(mut m, .AnimSeekMs(ms)),
+        .AnimStepMs(d) => update(mut m, .AnimStepMs(d)),
+        .AnimSetDurationMs(dur) => update(mut m, .AnimSetDurationMs(dur)),
+        .AnimAddKeyframe(pr) => update(mut m, .AnimAddKeyframe(pr)),
+        .AnimAddAllKeyframes => update(mut m, .AnimAddAllKeyframes),
+        .AnimDeleteKeyframe(pr) => update(mut m, .AnimDeleteKeyframe(pr)),
+        .AnimCycleKeyframeEasing(li, pr, ki) => update(mut m, .AnimCycleKeyframeEasing(li, pr, ki)),
+        .AnimCycleDefaultEasing => update(mut m, .AnimCycleDefaultEasing),
+        .AnimAddFrame => update(mut m, .AnimAddFrame),
+        .AnimDuplicateFrame => update(mut m, .AnimDuplicateFrame),
+        .AnimDeleteFrame => update(mut m, .AnimDeleteFrame),
+        .AnimSelectFrame(idx) => update(mut m, .AnimSelectFrame(idx)),
+        .AnimStepFrame(d) => update(mut m, .AnimStepFrame(d)),
+        .AnimTogglePlay => update(mut m, .AnimTogglePlay),
+        .AnimSetFps(f) => update(mut m, .AnimSetFps(f)),
+        .AnimToggleOnionSkin => update(mut m, .AnimToggleOnionSkin),
+        .AnimBuildSpriteSheet => update(mut m, .AnimBuildSpriteSheet),
+        .ToggleTimelapseRec => update(mut m, .ToggleTimelapseRec),
+        .RenderTimelapseReplay => update(mut m, .RenderTimelapseReplay),
+        .RunAnimQaCheck => update(mut m, .RunAnimQaCheck),
+        .Render25DCamera => update(mut m, .Render25DCamera(0.35f32, -0.15f32, 0.55f32)),
+        .Apply3DDeform(mode) => update(mut m, .Apply3DDeform(mode, 0.72f32)),
+        .ExportLivingArt => {},
+    }
+}
+
+fn open_ref_image_file(mut app: Shell) needs { std.sys.Fs, ui.desktop.Host } {
+    let chosen = try {
+        ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("Load Reference Image"),
+            prompt: .Some("Load"),
+            allowed_extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "qoi", "ppm"],
+        })?
+    } catch {
+        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
+            app.model.status = "Reference image dialog unavailable"
+            return
+        },
+    }
+    match chosen {
+        .Some(paths) => {
+            if paths.len() == 0u64 { return }
+            let path: str = paths[0u64].clone()
+            let raw = try { std.sys.Fs.read(path)? } catch {
+                std.sys.IoError { .. } => { app.model.status = "Could not read reference image"; return },
+            }
+            let decoded = try { image.decode(raw.view_of(), image.Caps.default())? } catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { app.model.status = "Unsupported reference image format"; return },
+            }
+            app.ref_rgba = decoded.pixels
+            app.ref_w = decoded.w
+            app.ref_h = decoded.h
+            app.ref_img_dirty = true
+            app.ref_open = true
+            app.model.status = "Reference loaded (${decoded.w}x${decoded.h}) - click image to pick color"
+        },
+        .None => {},
+    }
+}
+
+fn export_living_artwork_file(mut m: Model) needs { std.sys.Fs, ui.desktop.Host } {
+    let chosen = try {
+        ui.desktop.save_file(ui.desktop.SaveFileOptions {
+            title: .Some("Export Living Artwork Player"),
+            prompt: .Some("Export HTML"),
+            default_name: .Some("vampix-living-artwork.html"),
+            allowed_extensions: ["html"],
+        })?
+    } catch {
+        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
+            m.status = "Living Artwork export dialog unavailable"
+            return
+        },
+    }
+    match chosen {
+        .Some(path) => {
+            let kf_frames: Vec<AnimFrame> = if m.anim_mode == .Keyframes && m.anim_tracks.len() > 0u64 {
+                sample_keyframe_animation_frames(m.document, m.anim_tracks.view_of(), m.anim_duration_ms, m.anim_fps)
+            } else {
+                let out_f: Vec<AnimFrame> = []
+                for fi in 0u64..m.anim_frames.len() { out_f.push(AnimFrame.clone_frame(m.anim_frames[fi])) }
+                out_f
+            }
+            let html: Vec<u8> = export_living_artwork_html(
+                kf_frames.view_of(),
+                m.document,
+                m.anim_fps,
+                "Vampix Living Artwork",
+            )
+            let ok = try { std.sys.Fs.write(path, html)?; true } catch { std.sys.IoError { .. } => false }
+            if ok {
+                m.status = "Exported Living Artwork interactive player (.html)"
+            } else {
+                m.status = "Could not write Living Artwork file"
+            }
+        },
+        .None => { m.status = "Living Artwork export cancelled" },
     }
 }
 
 fn open_image_file(mut m: Model) needs { std.sys.Fs, ui.desktop.Host } {
     let chosen = try {
         ui.desktop.open_files(ui.desktop.OpenFileOptions {
-            title: .Some("Open image or Vampix project"),
+            title: .Some("Open image, RAW DNG, or Vampix project"),
             prompt: .Some("Open"),
-            allowed_extensions: ["vmpx", "png", "jpg", "jpeg", "webp", "bmp", "gif", "qoi", "ppm"],
+            allowed_extensions: ["vmpx", "dng", "raw", "png", "jpg", "jpeg", "webp", "bmp", "gif", "qoi", "ppm"],
         })?
     } catch {
         ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidUrl { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.Failed { .. } => {
@@ -866,7 +1078,6 @@ fn open_image_file(mut m: Model) needs { std.sys.Fs, ui.desktop.Host } {
             }
             if Model.try_open_bytes(mut m, raw.view_of(), path) {
                 update(mut m, .ZoomSet(fit_zoom(m.document.width, m.document.height)))
-                m.status = "Opened ${m.document.width} x ${m.document.height} px"
             }
         },
         .None => { m.status = "Open cancelled" },
@@ -1117,6 +1328,10 @@ priv fn apply_selection_overlay(mask: SelectionMask, mut prev: [u8], w: u32, h: 
 }
 
 fn sync_image(mut sh: ui.Window, mut app: Shell) -> bool needs { ui.WindowHost } {
+    if app.ref_img_dirty && app.ref_w > 0u32 && app.ref_h > 0u32 {
+        app.ref_img = sh.replace_image(app.ref_img, app.ref_rgba.view_of(), app.ref_w.to_u64(), app.ref_h.to_u64())
+        app.ref_img_dirty = false
+    }
     let w: u32 = app.model.document.width
     let h: u32 = app.model.document.height
     let rev: u64 = Model.revision(app.model)
@@ -1168,6 +1383,11 @@ fn sync_image(mut sh: ui.Window, mut app: Shell) -> bool needs { ui.WindowHost }
         let prev_post = app.preview.slice_mut(0u64, need)
         apply_split_and_mirror(sp, spos, mir, app.model.original_rgba.view_of(), mut prev_post, w, h)
     }
+    if app.model.anim_open && app.model.anim_onion_skin && app.model.anim_frames.len() > 1u64 {
+        let (prev_buf, next_buf) = Model.anim_prev_next_rgba(app.model)
+        let prev_on = app.preview.slice_mut(0u64, need)
+        apply_onion_skin_rgba(prev_buf.view_of(), next_buf.view_of(), mut prev_on, w, h, 42u8)
+    }
     if app.model.has_selection && app.model.selection_mask.active && !(app.model.drag_active && app.model.tool == .Marquee) {
         let prev_sel = app.preview.slice_mut(0u64, need)
         apply_selection_overlay(app.model.selection_mask, mut prev_sel, w, h)
@@ -1213,6 +1433,20 @@ priv fn load_logo_image(mut sh: ui.Window, filename: str) -> (ui.ImageId, Vec<u8
     }
     let id = sh.upload_image(resized.pixels.view_of(), 96u64, 96u64)
     (id, resized.pixels)
+}
+
+priv fn load_saved_lang() -> AppLang needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(".vampix-lang.cfg")?
+    } catch {
+        std.sys.IoError { .. } => { return .English },
+    }
+    decode_lang_pref(raw.view_of())
+}
+
+priv fn save_lang_pref(l: AppLang) needs { std.sys.Fs } {
+    let bytes: Vec<u8> = encode_lang_pref(l)
+    let _ = try { std.sys.Fs.write(".vampix-lang.cfg", bytes)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn load_saved_tool_order() -> Vec<Tool> needs { std.sys.Fs } {
@@ -1336,10 +1570,8 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
     }
     let (logo, logo_red_rgba) = load_logo_image(mut sh, "vampix-logo.png")
     let (logo_blue, logo_blue_rgba) = load_logo_image(mut sh, "vampix-logo-blue.png")
-    if logo_red_rgba.len() == 96u64 * 96u64 * 4u64 {
-        let _ = sh.set_window_icon(logo_red_rgba.view_of(), 96u32, 96u32)
-    }
     let saved_tools: Vec<Tool> = load_saved_tool_order()
+    let saved_lang: AppLang = load_saved_lang()
     Shell {
         model: m,
         image: id,
@@ -1391,6 +1623,9 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         right_dock_w: 278.0f32,
         split_drag_start_x: 0.0f32,
         split_drag_start_w: 0.0f32,
+        layers_panel_h: 260.0f32,
+        layers_split_start_y: 0.0f32,
+        layers_split_start_h: 260.0f32,
         hovered_tool: .None,
         hovered_persona: .None,
         studio_preset: .Default,
@@ -1405,6 +1640,13 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         tool_drag_start_x: 0.0f32,
         tool_drag_start_y: 0.0f32,
         prefs_dirty: false,
+        lang: saved_lang,
+        lang_dirty: false,
+        wheel_rev: 1u64,
+        show_blend_picker: false,
+        layer_ctx_idx: .None,
+        layer_ctx_x: 0.0f32,
+        layer_ctx_y: 0.0f32,
         open_menu: .None,
         show_text_vars: false,
         editing_num: .None,
@@ -1420,6 +1662,21 @@ fn init_shell(mut sh: ui.Window, move m: Model) -> Shell needs { ui.WindowHost, 
         renaming_brush: false,
         brush_rename_field: ui.TextField { value: "" },
         autosave_rev: 0u64,
+        ref_open: false,
+        ref_img: ui.ImageId.none(),
+        ref_img_dirty: false,
+        ref_rgba: [],
+        ref_w: 0u32,
+        ref_h: 0u32,
+        ref_x: 780.0f32,
+        ref_y: 120.0f32,
+        ref_zoom: 1.0f32,
+        ref_flip_h: false,
+        ref_drag_sx: 0.0f32,
+        ref_drag_sy: 0.0f32,
+        ref_drag_ox: 780.0f32,
+        ref_drag_oy: 120.0f32,
+        anim_last_step_ns: 0u64,
     }
 }
 
@@ -1452,28 +1709,12 @@ fn advance_konami(mut app: Shell, host_key: i32) -> bool {
     false
 }
 
-priv fn sample_perf_metrics(sh: ui.Window, mut app: Shell) -> bool needs { ui.WindowHost } {
-    if !app.perf_hud && !app.brush_lag_pending { return false }
-    let vals: [u64; 6] = [0u64; 6]
-    let got: u64 = sh.process_perf(mut vals)
-    if got < 6u64 { return false }
-    app.perf_cpu_tenths = vals[0]
-    app.perf_threads = vals[1]
-    app.perf_ram_kb = vals[2]
-    app.perf_disk_kbs = vals[3]
-    app.perf_gpu_mb = vals[4]
-    let now_ns: u64 = vals[5]
-    let need_redraw: bool = false
-    if app.brush_lag_pending && app.brush_input_ns > 0u64 && now_ns >= app.brush_input_ns {
-        app.brush_lag_tenths_ms = (now_ns - app.brush_input_ns) / 100_000u64
+priv fn sample_perf_metrics(_sh: ui.Window, mut app: Shell) -> bool {
+    if !app.perf_hud {
         app.brush_lag_pending = false
-        if app.perf_hud { need_redraw = true }
+        return false
     }
-    if app.perf_hud && (app.perf_last_draw_ns == 0u64 || (now_ns >= app.perf_last_draw_ns && now_ns - app.perf_last_draw_ns >= 500_000_000u64)) {
-        app.perf_last_draw_ns = now_ns
-        need_redraw = true
-    }
-    need_redraw
+    false
 }
 
 priv fn draw_perf_hud(app: Shell, mut v: ui.View<Action>) {
@@ -1577,7 +1818,8 @@ fn text_style(mut v: ui.View<Action>, size: f32, color: ui.Color) -> ui.StyleId 
 fn persona_name(p: Persona) -> str {
     match p {
         .Photo => "Photo", .Liquify => "Liquify", .Develop => "Develop",
-        .ToneMapping => "Tone Mapping", .Export => "Export",
+        .ToneMapping => "Tone Mapping", .Comic => "Comic",
+        .Animation => "Animation", .Export => "Export",
     }
 }
 
@@ -1587,7 +1829,23 @@ fn persona_tooltip(p: Persona) -> str {
         .Liquify => "Liquify Persona",
         .Develop => "Development Persona",
         .ToneMapping => "Tone Mapping Persona",
+        .Comic => "Comic Persona",
+        .Animation => "Animation Persona",
         .Export => "Export Persona",
+    }
+}
+
+fn tool_visible_in_persona(p: Persona, t: Tool) -> bool {
+    match p {
+        .Comic => match t {
+            .Clone | .Healing | .DodgeBurn | .Smudge | .BlurBrush => false,
+            _ => true,
+        },
+        .Animation => match t {
+            .FrameDivider | .Crop | .Clone | .Healing | .DodgeBurn | .Smudge | .BlurBrush => false,
+            _ => true,
+        },
+        _ => t != .FrameDivider,
     }
 }
 
@@ -2267,7 +2525,7 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
         w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center,
         style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), pad: ui.Insets { top: 0.0, right: 8.0, bottom: 0.0, left: 0.0 } }),
     }) { mut v =>
-        studio_panel_tab(mut v, pal, "layers-heading", "Layers", true, .ToggleMidStudio)
+        studio_panel_tab(mut v, pal, "layers-heading", tr(app.lang, "Layers"), true, .ToggleMidStudio)
         v.space()
         studio_seg_btn(mut v, pal, "sel-layer-toggle", "Sel Layer", Model.selection_layer_mode(app.model), .ToggleSelectionLayerMode)
         v.text("layers-count", "${count}", text_style(mut v, 10.5, pal.muted))
@@ -2306,12 +2564,18 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
             v.text("blend-name", blend_mode_name(active_bm), text_style(mut v, 10.5, pal.text))
             v.decorative()
         }
+        v.on_click(.ToggleBlendPicker)
+        v.describe_click_label("Choose blend mode")
         studio_stepper_btn(mut v, pal, "blend-next", ">", .StepBlendMode(1))
     }
     studio_hsep(mut v, pal, "layers-op-sep")
 
-    // Flush Affinity-style layer stack rows (no chunky rounded cards).
-    v.col("layer-list", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+    // Flush Affinity-style layer stack rows: locked to app.layers_panel_h (~1/3 of right dock by default,
+    // scrollable when overflowing, showing empty well when sparse, and vertically resizable by dragging handle below).
+    v.scroll("layer-list", ui.Box {
+        w: .Fill, h: .Fixed { pt: app.layers_panel_h }, gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(pal.panel_bg) }),
+    }) { mut v =>
         let k: u64 = 0u64
         while k < count {
             let i: u64 = count - 1u64 - k
@@ -2424,7 +2688,9 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                             .Cancel => .Some(.LayerDragCancel),
                         }
                     })
-                    let lbadge: str = if app.model.document.layers[i].kind == .Adjustment {
+                    let lbadge: str = if app.model.document.layers[i].locked {
+                        "LOCK"
+                    } else if app.model.document.layers[i].kind == .Adjustment {
                         "ADJ"
                     } else if app.model.document.layers[i].kind == .Group {
                         "GRP"
@@ -2459,6 +2725,16 @@ fn draw_layers(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, pal: 
                     }
                 }
             }
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Action> {
+                match ev.kind {
+                    .Down { button, .. } => if button == .Right {
+                        .Send(.OpenLayerCtx(i, ev.rect.x + ev.x, ev.rect.y + ev.y))
+                    } else {
+                        .Pass
+                    },
+                    _ => .Pass,
+                }
+            })
             studio_hsep(mut v, pal, "layer-row-sep-${i}")
             }
             k += 1u64
@@ -2762,9 +3038,27 @@ fn draw_studio_dock(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, 
         }
     }
 
-    // Section 2: Layers (collapsible)
+    // Section 2: Layers (collapsible, 1/3 height by default + vertical drag handle to resize by hand)
     if app.mid_studio_open {
         draw_layers(app, mut v, theme, pal)
+        v.row("layers-vsplit", ui.Box {
+            w: .Fill, h: .Fixed { pt: 6.0 }, align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(pal.chrome_bg), hover_bg: .Some(pal.card_bg) }),
+        }) { mut v =>
+            v.rect("layers-vsplit-bar", ui.Box {
+                w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 2.0 },
+                style: v.style(ui.Style { bg: .Some(pal.hairline), radius: 1.0 }),
+            })
+            v.decorative()
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+            match ev.kind {
+                .Start => .Some(.LayersSplitStart(ev.y)),
+                .Move => .Some(.LayersSplitMove(ev.y)),
+                .End | .Cancel => .None,
+            }
+        })
+        v.describe_click_label("Drag vertically to resize Layers panel")
     } else {
         v.row("layers-collapsed", ui.Box {
             w: .Fill, h: .Hug, gap: 6.0, align: .Center,
@@ -2780,7 +3074,7 @@ fn draw_studio_dock(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.Theme, 
         w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center,
         style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), pad: ui.Insets { top: 0.0, right: 8.0, bottom: 0.0, left: 0.0 } }),
     }) { mut v =>
-        studio_panel_tab(mut v, pal, "bot-toggle", "History", app.bot_studio_open, .ToggleBotStudio)
+        studio_panel_tab(mut v, pal, "bot-toggle", tr(app.lang, "History"), app.bot_studio_open, .ToggleBotStudio)
         v.space()
         v.text("history-cnt", "${app.model.history.entries.len()}", text_style(mut v, 10.5, pal.muted))
     }
@@ -3006,8 +3300,15 @@ fn draw_preferences_dialog(app: Shell, mut v: ui.View<Action>, theme: ui.tokens.
     let hsz: HandleSize = Model.handle_size(app.model)
     let red_mot: bool = Model.reduced_motion(app.model)
     let wcag_tenths: i64 = (theme_wcag_min_contrast(cur_theme) * 10.0).to_i64()
-    ui.kit.dialog(mut v, "prefs-dialog", true, "UI Preferences", theme, .CloseDialog) { mut v =>
-        v.text("prefs-theme-lbl", "Theme (WCAG min ${wcag_tenths / 10i64}.${wcag_tenths % 10i64}:1)", text_style(mut v, 12.0, pal.muted))
+    ui.kit.dialog(mut v, "prefs-dialog", true, tr(app.lang, "UI Preferences"), theme, .CloseDialog) { mut v =>
+        v.text("prefs-lang-lbl", tr(app.lang, "Language"), text_style(mut v, 12.0, pal.muted))
+        v.row("prefs-lang-row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let langs: [AppLang; 5] = [.English, .French, .Spanish, .Chinese, .Japanese]
+            for lg in langs {
+                studio_seg_btn(mut v, pal, "lang-${lg}", lang_name(lg), app.lang == lg, .SetLanguage(lg))
+            }
+        }
+        v.text("prefs-theme-lbl", "${tr(app.lang, "Theme")} (WCAG min ${wcag_tenths / 10i64}.${wcag_tenths % 10i64}:1)", text_style(mut v, 12.0, pal.muted))
         v.row("prefs-theme-row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             let themes: [StudioTheme; 4] = [.VampixRed, .StudioBlue, .VampixLight, .ClassicCs6]
             for st in themes {
@@ -3389,12 +3690,12 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         v.image("brand-logo", ui.Size { w: 18.0f32, h: 18.0f32 }, active_logo)
                         v.describe_image("Vampix logo")
                     }
-                    studio_menu_trigger(mut v, pal, "menu-file", "File", app.open_menu == .File, .ToggleTopMenu(.File))
-                    studio_menu_trigger(mut v, pal, "menu-document", "Document", app.open_menu == .Document, .ToggleTopMenu(.Document))
-                    studio_menu_trigger(mut v, pal, "menu-layer", "Layer", app.open_menu == .Layer, .ToggleTopMenu(.Layer))
-                    studio_menu_trigger(mut v, pal, "menu-filters", "Filters", app.open_menu == .Filters, .ToggleTopMenu(.Filters))
-                    studio_menu_trigger(mut v, pal, "menu-stylus", "Stylus", app.open_menu == .Stylus, .ToggleTopMenu(.Stylus))
-                    studio_menu_trigger(mut v, pal, "menu-preferences", "Preferences", app.open_menu == .Preferences, .ToggleTopMenu(.Preferences))
+                    studio_menu_trigger(mut v, pal, "menu-file", tr(app.lang, "File"), app.open_menu == .File, .ToggleTopMenu(.File))
+                    studio_menu_trigger(mut v, pal, "menu-document", tr(app.lang, "Document"), app.open_menu == .Document, .ToggleTopMenu(.Document))
+                    studio_menu_trigger(mut v, pal, "menu-layer", tr(app.lang, "Layer"), app.open_menu == .Layer, .ToggleTopMenu(.Layer))
+                    studio_menu_trigger(mut v, pal, "menu-filters", tr(app.lang, "Filters"), app.open_menu == .Filters, .ToggleTopMenu(.Filters))
+                    studio_menu_trigger(mut v, pal, "menu-stylus", tr(app.lang, "Stylus"), app.open_menu == .Stylus, .ToggleTopMenu(.Stylus))
+                    studio_menu_trigger(mut v, pal, "menu-preferences", tr(app.lang, "Preferences"), app.open_menu == .Preferences, .ToggleTopMenu(.Preferences))
                 }
                 v.space()
                 v.rect("title-bar-win-reserve", ui.Box { w: .Fixed { pt: 142.0 }, h: .Fill })
@@ -3411,7 +3712,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     w: .Fill, h: .Fill, gap: 4.0, align: .Center,
                     style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 2.0) }),
                 }) { mut v =>
-                    let personas: [Persona; 5] = [.Photo, .Liquify, .Develop, .ToneMapping, .Export]
+                    let personas: [Persona; 7] = [.Photo, .Liquify, .Develop, .ToneMapping, .Comic, .Animation, .Export]
                     for p in personas {
                         let selected = app.model.persona == p
                         v.col("persona-${p}", ui.Box {
@@ -3498,6 +3799,80 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                 studio_chrome_btn(mut v, pal, "redo", "Redo (Ctrl+Y)", 1u8, false, !History.can_redo(app.model.history), .Redo)
             }
             studio_hsep(mut v, pal, "sep-ctx")
+
+            // Dedicated Studio Bars for Comic & Animation Personas (stay visible even while using basic tools like Brush/Pen/Text).
+            if app.model.persona == .Comic {
+                let gut: u32 = app.model.comic_gutter
+                let bw: u32 = app.model.comic_border_w
+                let pcnt: u64 = app.model.comic_panels.len()
+                let rcfg_c: RulerConfig = Model.ruler_config(app.model)
+                v.row("comic-persona-bar", ui.Box {
+                    w: .Fill, h: .Fixed { pt: 36.0 }, gap: 5.0, align: .Center,
+                    style: v.style(ui.Style { bg: .Some(pal.chrome_grad_b), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
+                }) { mut v =>
+                    v.text("comic-p-lbl", "Comic Studio (${pcnt})", text_style(mut v, 11.5, pal.accent))
+                    studio_seg_btn(mut v, pal, "cp-tool", "Frame Divider", app.model.tool == .FrameDivider, .Tool(.FrameDivider))
+                    studio_seg_btn(mut v, pal, "cp-2x2", "2x2", false, .ApplyComicPreset(.Grid2x2))
+                    studio_seg_btn(mut v, pal, "cp-3x2", "3x2", false, .ApplyComicPreset(.Grid3x2))
+                    studio_seg_btn(mut v, pal, "cp-4k", "4-Koma", false, .ApplyComicPreset(.Manga4Koma))
+                    studio_seg_btn(mut v, pal, "cp-act", "Action", false, .ApplyComicPreset(.ActionSplit))
+                    v.text("cp-gut-lbl", "Gutter ${gut}px", text_style(mut v, 10.5, pal.muted))
+                    studio_stepper_btn(mut v, pal, "cp-gut-m", "-", .SetComicGutter(if gut >= 4u32 { gut - 4u32 } else { 0u32 }))
+                    studio_stepper_btn(mut v, pal, "cp-gut-p", "+", .SetComicGutter(if gut <= 60u32 { gut + 4u32 } else { 64u32 }))
+                    v.text("cp-bw-lbl", "Border ${bw}px", text_style(mut v, 10.5, pal.muted))
+                    studio_stepper_btn(mut v, pal, "cp-bw-m", "-", .SetComicBorderW(if bw > 1u32 { bw - 1u32 } else { 1u32 }))
+                    studio_stepper_btn(mut v, pal, "cp-bw-p", "+", .SetComicBorderW(if bw < 24u32 { bw + 1u32 } else { 24u32 }))
+                    studio_action_pill(mut v, pal, "cp-commit", "Render Panels", true, false, .CommitComicPanels)
+                    studio_action_pill(mut v, pal, "cp-clear", "Clear", false, pcnt == 0u64, .ClearComicPanels)
+                    studio_vsep(mut v, pal, "cp-sep", 16.0f32)
+                    studio_seg_btn(mut v, pal, "cp-ref", "Reference", app.ref_open, .ToggleRefWindow)
+                    studio_action_pill(mut v, pal, "cp-half", "Halftone", false, false, .AddLiveFilter(.Halftone))
+                    studio_seg_btn(mut v, pal, "cp-ruler", "Ink Ruler", rcfg_c.kind == .Straight, .SetRulerKind(if rcfg_c.kind == .Straight { .Off } else { .Straight }))
+                }
+            } else if app.model.persona == .Animation {
+                let af_fps: u32 = app.model.anim_fps
+                let dur_ms: u64 = app.model.anim_duration_ms
+                let step_ms: i64 = (1000u64 / (if af_fps == 0u32 { 24u64 } else { af_fps.to_u64() })).to_i64()
+                let is_kf: bool = app.model.anim_mode == .Keyframes
+                v.row("anim-persona-bar", ui.Box {
+                    w: .Fill, h: .Fixed { pt: 36.0 }, gap: 5.0, align: .Center,
+                    style: v.style(ui.Style { bg: .Some(pal.chrome_grad_b), pad: ui.Insets.xy(10.0, 2.0), border_w: 1.0, border: .Some(pal.hairline) }),
+                }) { mut v =>
+                    v.text("anim-p-lbl", "Animation", text_style(mut v, 11.5, pal.accent))
+                    studio_seg_btn(mut v, pal, "ap-mode-kf", "Keyframes", is_kf, .SetAnimMode(.Keyframes))
+                    studio_seg_btn(mut v, pal, "ap-mode-fbf", "Frame-by-Frame", !is_kf, .SetAnimMode(.FrameByFrame))
+                    studio_vsep(mut v, pal, "ap-sep0", 16.0f32)
+                    if is_kf {
+                        studio_stepper_btn(mut v, pal, "ap-home", "|<", .AnimSeekMs(0u64))
+                        studio_stepper_btn(mut v, pal, "ap-prev", "<", .AnimStepMs(-step_ms))
+                        studio_seg_btn(mut v, pal, "ap-play", if app.model.anim_playing { "Pause" } else { "Play" }, app.model.anim_playing, .AnimTogglePlay)
+                        studio_stepper_btn(mut v, pal, "ap-next", ">", .AnimStepMs(step_ms))
+                        v.text("ap-tc", "${format_timeline_tc(app.model.anim_playhead_ms, af_fps)} / ${dur_ms / 1000u64}s", text_style(mut v, 10.5, pal.text))
+                        studio_stepper_btn(mut v, pal, "ap-dur-m", "-1s", .AnimSetDurationMs(if dur_ms > 1000u64 { dur_ms - 1000u64 } else { 1000u64 }))
+                        studio_stepper_btn(mut v, pal, "ap-dur-p", "+1s", .AnimSetDurationMs(dur_ms + 1000u64))
+                        studio_action_pill(mut v, pal, "ap-key-all", "+ Key All", true, false, .AnimAddAllKeyframes)
+                        studio_seg_btn(mut v, pal, "ap-ease", "Ease: ${anim_easing_short(app.model.anim_default_easing)}", false, .AnimCycleDefaultEasing)
+                    } else {
+                        studio_seg_btn(mut v, pal, "ap-play", if app.model.anim_playing { "Pause" } else { "Play" }, app.model.anim_playing, .AnimTogglePlay)
+                        studio_stepper_btn(mut v, pal, "ap-prev", "<", .AnimStepFrame(-1))
+                        studio_stepper_btn(mut v, pal, "ap-next", ">", .AnimStepFrame(1))
+                        studio_action_pill(mut v, pal, "ap-add", "+Frame", false, false, .AnimAddFrame)
+                        studio_action_pill(mut v, pal, "ap-dup", "Dup", false, false, .AnimDuplicateFrame)
+                        studio_action_pill(mut v, pal, "ap-del", "Del", false, app.model.anim_frames.len() <= 1u64, .AnimDeleteFrame)
+                        studio_seg_btn(mut v, pal, "ap-onion", "Onion Skin", app.model.anim_onion_skin, .AnimToggleOnionSkin)
+                        studio_action_pill(mut v, pal, "ap-qa", "Check QA", false, false, .RunAnimQaCheck)
+                    }
+                    v.text("ap-fps-lbl", "${af_fps}fps", text_style(mut v, 10.5, pal.muted))
+                    studio_stepper_btn(mut v, pal, "ap-fps-m", "-", .AnimSetFps(if af_fps > 2u32 { af_fps - 2u32 } else { 1u32 }))
+                    studio_stepper_btn(mut v, pal, "ap-fps-p", "+", .AnimSetFps(if af_fps < 58u32 { af_fps + 2u32 } else { 60u32 }))
+                    studio_vsep(mut v, pal, "ap-sep1", 16.0f32)
+                    studio_action_pill(mut v, pal, "ap-25d", "2.5D Cam", false, false, .Render25DCamera)
+                    studio_seg_btn(mut v, pal, "ap-tlrec", if app.model.timelapse_rec { "TL Rec" } else { "TL Off" }, app.model.timelapse_rec, .ToggleTimelapseRec)
+                    studio_action_pill(mut v, pal, "ap-tlrep", "Replay TL", false, app.model.timelapse_log.len() == 0u64, .RenderTimelapseReplay)
+                    studio_action_pill(mut v, pal, "ap-sheet", "Sheet", false, false, .AnimBuildSpriteSheet)
+                    studio_action_pill(mut v, pal, "ap-html", "Living Art", true, false, .ExportLivingArt)
+                }
+            }
 
             // Specialized Persona contextual bars (Milestone 9: Liquify, Develop RAW, Tone Mapping, Export Slices).
             if app.model.persona == .Liquify {
@@ -4007,19 +4382,29 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         w: .Fill, h: .Fill, gap: 2.0,
                         align: if show_labels { .Start } else { .Center },
                     }) { mut v =>
+                        let vis_idx: Vec<u64> = []
+                        for idx in 0u64..tlen {
+                            if tool_visible_in_persona(app.model.persona, app.tool_order[idx]) {
+                                vis_idx.push(idx)
+                            }
+                        }
+                        let vlen: u64 = vis_idx.len()
                         if two_cols {
-                            let idx: u64 = 0u64
-                            while idx < tlen {
-                                v.row("tool-pair-${idx}", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-                                    draw_tool_button(app, mut v, idx, app.tool_order[idx], false, pal)
-                                    if idx + 1u64 < tlen {
-                                        draw_tool_button(app, mut v, idx + 1u64, app.tool_order[idx + 1u64], false, pal)
+                            let vi: u64 = 0u64
+                            while vi < vlen {
+                                let i0: u64 = vis_idx[vi]
+                                v.row("tool-pair-${i0}", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                                    draw_tool_button(app, mut v, i0, app.tool_order[i0], false, pal)
+                                    if vi + 1u64 < vlen {
+                                        let i1: u64 = vis_idx[vi + 1u64]
+                                        draw_tool_button(app, mut v, i1, app.tool_order[i1], false, pal)
                                     }
                                 }
-                                idx += 2u64
+                                vi += 2u64
                             }
                         } else {
-                            for idx in 0u64..tlen {
+                            for vi in 0u64..vlen {
+                                let idx: u64 = vis_idx[vi]
                                 draw_tool_button(app, mut v, idx, app.tool_order[idx], show_labels, pal)
                             }
                         }
@@ -4098,6 +4483,192 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                     }
                     studio_hsep(mut v, pal, "sep-tabs")
                     draw_canvas(app, mut v, pal)
+                    if app.model.anim_open {
+                        studio_hsep(mut v, pal, "sep-anim")
+                        if app.model.anim_mode == .Keyframes {
+                            // Real Vamplay-inspired Keyframe Timeline Dock (timecode ruler + scrub playhead + per-layer property tracks)
+                            let dur_ms: u64 = if app.model.anim_duration_ms == 0u64 { 4000u64 } else { app.model.anim_duration_ms }
+                            let ph_ms: u64 = app.model.anim_playhead_ms
+                            let af_fps: u32 = app.model.anim_fps
+                            let act_li: u64 = app.model.document.active_layer
+                            let track_w: f32 = 760.0f32
+                            let ph_norm: f32 = ph_ms.to_f32() / dur_ms.to_f32()
+                            let ph_x: f32 = (ph_norm * track_w).clamp(0.0f32, track_w)
+                            v.col("kf-timeline-dock", ui.Box {
+                                w: .Fill, h: .Fixed { pt: 196.0 }, gap: 2.0,
+                                style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 4.0) }),
+                            }) { mut v =>
+                                // Row 1: Layer selector chips + Timecode Ruler (click/drag anywhere on ruler to scrub!)
+                                v.row("kf-ruler-row", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center }) { mut v =>
+                                    v.row("kf-ruler-corner", ui.Box {
+                                        w: .Fixed { pt: 196.0 }, h: .Fill, gap: 4.0, align: .Center,
+                                        style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), pad: ui.Insets.xy(6.0, 0.0), radius: 3.0 }),
+                                    }) { mut v =>
+                                        v.text("kf-tc-big", format_timeline_tc(ph_ms, af_fps), text_style(mut v, 11.5, pal.accent))
+                                        v.space()
+                                        v.text("kf-dur-lbl", "${dur_ms / 1000u64}.0s · ${af_fps}fps", text_style(mut v, 10.0, pal.muted))
+                                    }
+                                    v.row("kf-ruler-wrap", ui.Box {
+                                        w: .Fixed { pt: track_w }, h: .Fixed { pt: 26.0 },
+                                        style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), border_w: 1.0, border: .Some(pal.hairline), radius: 3.0 }),
+                                    }) { mut v =>
+                                        v.canvas("kf-ruler-cv", ui.Size { w: track_w, h: 24.0f32 }, |mut c, _| {
+                                            let maj_st = ui.canvas.StrokeStyle { width: 1.2f32, ink: pal.muted, caps: ui.CAP_ROUND }
+                                            let min_st = ui.canvas.StrokeStyle { width: 1.0f32, ink: pal.hairline, caps: ui.CAP_ROUND }
+                                            let ph_st = ui.canvas.StrokeStyle { width: 2.0f32, ink: pal.accent, caps: ui.CAP_ROUND }
+                                            let n_secs: u64 = dur_ms / 1000u64
+                                            let divs: u64 = if n_secs < 1u64 { 4u64 } else if n_secs > 15u64 { 15u64 } else { n_secs }
+                                            for s in 0u64..(divs + 1u64) {
+                                                let sx: f32 = (s.to_f32() / divs.to_f32()) * track_w
+                                                c.line(ui.canvas.Pt.new(sx, 8.0f32), ui.canvas.Pt.new(sx, 23.0f32), maj_st)
+                                                if s < divs {
+                                                    for sub in 1u64..4u64 {
+                                                        let mx: f32 = ((s.to_f32() + sub.to_f32() * 0.25f32) / divs.to_f32()) * track_w
+                                                        c.line(ui.canvas.Pt.new(mx, 16.0f32), ui.canvas.Pt.new(mx, 23.0f32), min_st)
+                                                    }
+                                                }
+                                            }
+                                            // Playhead cap + needle
+                                            c.line(ui.canvas.Pt.new(ph_x - 4.0f32, 2.0f32), ui.canvas.Pt.new(ph_x + 4.0f32, 2.0f32), ph_st)
+                                            c.line(ui.canvas.Pt.new(ph_x, 2.0f32), ui.canvas.Pt.new(ph_x, 24.0f32), ph_st)
+                                        })
+                                        v.decorative()
+                                    }
+                                    v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+                                        match ev.kind {
+                                            .Start | .Move => {
+                                                let u: f32 = (ev.x / track_w).clamp(0.0f32, 1.0f32)
+                                                .Some(.AnimSeekMs((u * dur_ms.to_f32()).to_u64()))
+                                            },
+                                            .End | .Cancel => .None,
+                                        }
+                                    })
+                                    v.space()
+                                }
+                                studio_hsep(mut v, pal, "kf-sep-r")
+
+                                // Row 2: Active Layer Property Keyframe Lanes (Pos X, Pos Y, Opacity)
+                                let props: [AnimProp; 3] = [.PosX, .PosY, .Opacity]
+                                for pi in 0u64..3u64 {
+                                    let pr: AnimProp = props[pi]
+                                    let cur_val_str: str = if act_li < app.model.document.layers.len() {
+                                        match pr {
+                                            .PosX => "${app.model.document.layers[act_li].offset_x}px",
+                                            .PosY => "${app.model.document.layers[act_li].offset_y}px",
+                                            .Opacity => "${(app.model.document.layers[act_li].opacity.to_u64() * 100u64 + 127u64) / 255u64}%",
+                                        }
+                                    } else {
+                                        "-"
+                                    }
+                                    // Collect keyframe x-positions for this layer + property
+                                    let k_xs: Vec<f32> = []
+                                    let k_count: u64 = 0u64
+                                    for ti in 0u64..app.model.anim_tracks.len() {
+                                        if app.model.anim_tracks[ti].layer_idx == act_li && app.model.anim_tracks[ti].prop == pr {
+                                            k_count = app.model.anim_tracks[ti].keys.len()
+                                            for ki in 0u64..k_count {
+                                                let kx: f32 = (app.model.anim_tracks[ti].keys[ki].time_ms.to_f32() / dur_ms.to_f32()) * track_w
+                                                k_xs.push(kx.clamp(4.0f32, track_w - 4.0f32))
+                                            }
+                                        }
+                                    }
+                                    v.row("kf-lane-${pi}", ui.Box {
+                                        w: .Fill, h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center,
+                                        style: v.style(ui.Style {
+                                            bg: .Some(if pi % 2u64 == 0u64 { pal.card_bg } else { pal.panel_bg }),
+                                            radius: 3.0,
+                                            pad: ui.Insets.xy(4.0, 2.0),
+                                        }),
+                                    }) { mut v =>
+                                        v.row("kf-l-hdr-${pi}", ui.Box { w: .Fixed { pt: 192.0 }, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
+                                            v.text("kf-l-n-${pi}", anim_prop_name(pr), text_style(mut v, 11.0, pal.text))
+                                            v.text("kf-l-v-${pi}", cur_val_str, text_style(mut v, 10.5, pal.muted))
+                                            v.space()
+                                            studio_action_pill(mut v, pal, "kf-add-${pi}", "+KF", k_count > 0u64, false, .AnimAddKeyframe(pr))
+                                            studio_stepper_btn(mut v, pal, "kf-del-${pi}", "-", .AnimDeleteKeyframe(pr))
+                                        }
+                                        // Interactive Track Canvas: renders interpolation bar, gold/crimson diamond keyframes, and playhead needle!
+                                        v.row("kf-track-wrap-${pi}", ui.Box {
+                                            w: .Fixed { pt: track_w }, h: .Fixed { pt: 28.0 },
+                                            style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), border_w: 1.0, border: .Some(pal.hairline), radius: 3.0 }),
+                                        }) { mut v =>
+                                            v.canvas("kf-track-cv-${pi}", ui.Size { w: track_w, h: 26.0f32 }, |mut c, _| {
+                                                let mid_y: f32 = 13.0f32
+                                                let guide_st = ui.canvas.StrokeStyle { width: 1.0f32, ink: pal.hairline, caps: ui.CAP_ROUND }
+                                                let span_st = ui.canvas.StrokeStyle { width: 2.5f32, ink: pal.accent.with_alpha(0.55f32), caps: ui.CAP_ROUND }
+                                                let dia_st = ui.canvas.StrokeStyle { width: 2.0f32, ink: ui.Color.from_rgb(0xffca28u32, 1.0f32), caps: ui.CAP_ROUND }
+                                                let ph_st = ui.canvas.StrokeStyle { width: 1.5f32, ink: pal.accent, caps: ui.CAP_ROUND }
+                                                c.line(ui.canvas.Pt.new(0.0f32, mid_y), ui.canvas.Pt.new(track_w, mid_y), guide_st)
+                                                if k_xs.len() >= 2u64 {
+                                                    c.line(ui.canvas.Pt.new(k_xs[0u64], mid_y), ui.canvas.Pt.new(k_xs[k_xs.len() - 1u64], mid_y), span_st)
+                                                }
+                                                for ki in 0u64..k_xs.len() {
+                                                    let dx: f32 = k_xs[ki]
+                                                    let r: f32 = 4.5f32
+                                                    c.line(ui.canvas.Pt.new(dx, mid_y - r), ui.canvas.Pt.new(dx + r, mid_y), dia_st)
+                                                    c.line(ui.canvas.Pt.new(dx + r, mid_y), ui.canvas.Pt.new(dx, mid_y + r), dia_st)
+                                                    c.line(ui.canvas.Pt.new(dx, mid_y + r), ui.canvas.Pt.new(dx - r, mid_y), dia_st)
+                                                    c.line(ui.canvas.Pt.new(dx - r, mid_y), ui.canvas.Pt.new(dx, mid_y - r), dia_st)
+                                                }
+                                                c.line(ui.canvas.Pt.new(ph_x, 0.0f32), ui.canvas.Pt.new(ph_x, 26.0f32), ph_st)
+                                            })
+                                            v.decorative()
+                                        }
+                                        v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+                                            match ev.kind {
+                                                .Start | .Move => {
+                                                    let u: f32 = (ev.x / track_w).clamp(0.0f32, 1.0f32)
+                                                    .Some(.AnimSeekMs((u * dur_ms.to_f32()).to_u64()))
+                                                },
+                                                .End | .Cancel => .None,
+                                            }
+                                        })
+                                        // Clickable easing chips for keyframes on this lane
+                                        for ti in 0u64..app.model.anim_tracks.len() {
+                                            if app.model.anim_tracks[ti].layer_idx == act_li && app.model.anim_tracks[ti].prop == pr {
+                                                let max_chips: u64 = if app.model.anim_tracks[ti].keys.len() > 4u64 { 4u64 } else { app.model.anim_tracks[ti].keys.len() }
+                                                for ki in 0u64..max_chips {
+                                                    let kf: AnimKeyframe = app.model.anim_tracks[ti].keys[ki]
+                                                    studio_stepper_btn(mut v, pal, "kfc-${pi}-${ki}", "${kf.time_ms / 100u64}d·${anim_easing_short(kf.easing)}", .AnimCycleKeyframeEasing(act_li, pr, ki))
+                                                }
+                                            }
+                                        }
+                                        v.space()
+                                    }
+                                }
+
+                                // Row 3: Layer Track Strip (click any layer to keyframe it)
+                                v.row("kf-layers-strip", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center }) { mut v =>
+                                    v.text("kf-lay-lbl", "Layer Tracks:", text_style(mut v, 10.5, pal.muted))
+                                    let nl: u64 = if app.model.document.layers.len() > 8u64 { 8u64 } else { app.model.document.layers.len() }
+                                    for li in 0u64..nl {
+                                        let lname: str = app.model.document.layers[li].name
+                                        studio_seg_btn(mut v, pal, "kf-lsel-${li}", lname, li == act_li, .SelectLayer(li))
+                                    }
+                                    v.space()
+                                    v.text("kf-hint", "Tip: Move layer or change Opacity, scrub ruler, click +KF", text_style(mut v, 10.0, pal.muted))
+                                }
+                            }
+                        } else {
+                            // Optional Frame-by-Frame Cel Strip
+                            let af_cnt: u64 = app.model.anim_frames.len()
+                            let af_cur: u64 = app.model.anim_cur_frame
+                            v.row("anim-timeline", ui.Box {
+                                w: .Fill, h: .Fixed { pt: 46.0 }, gap: 5.0, align: .Center,
+                                style: v.style(ui.Style { bg: .Some(pal.panel_bg), pad: ui.Insets.xy(8.0, 4.0) }),
+                            }) { mut v =>
+                                v.text("fbf-lbl", "Frame-by-Frame (${af_cnt} cels)", text_style(mut v, 11.0, pal.muted))
+                                let show_n: u64 = if af_cnt > 16u64 { 16u64 } else { af_cnt }
+                                for fi in 0u64..show_n {
+                                    studio_seg_btn(mut v, pal, "anim-f-${fi}", "F${fi + 1u64}", fi == af_cur, .AnimSelectFrame(fi))
+                                }
+                                v.space()
+                                if app.model.timelapse_rec {
+                                    v.text("tl-badge", "REC ${app.model.timelapse_log.len()}", text_style(mut v, 10.5, pal.accent))
+                                }
+                            }
+                        }
+                    }
                     studio_hsep(mut v, pal, "sep-status")
                     // Flush 22 pt Affinity Photo 2 bottom status bar
                     v.row("hint-bar", ui.Box {
@@ -4217,6 +4788,11 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                                 studio_menu_item(mut v, pal, "m-stack-med", "Live Stack: Median", "Stack", false, .RunLiveStack(.Median))
                                 studio_menu_item(mut v, pal, "m-stack-mean", "Live Stack: Mean", "Stack", false, .RunLiveStack(.Mean))
                                 studio_menu_item(mut v, pal, "m-astro-stack", "Astrophotography Stack", "Astro", false, .RunAstroStack)
+                                studio_hsep(mut v, pal, "m-doc-studio-sep")
+                                studio_menu_section(mut v, pal, "m-doc-h4", "STUDIO PERSONAS & REFERENCE")
+                                studio_menu_item(mut v, pal, "m-ref-win", "Floating Reference Window", if app.ref_open { "ON" } else { "" }, app.ref_open, .ToggleRefWindow)
+                                studio_menu_item(mut v, pal, "m-p-comic", "Comic Studio Persona", if app.model.persona == .Comic { "ON" } else { "" }, app.model.persona == .Comic, .Persona(.Comic))
+                                studio_menu_item(mut v, pal, "m-p-anim", "Animation Studio Persona", if app.model.persona == .Animation { "ON" } else { "" }, app.model.persona == .Animation, .Persona(.Animation))
                             },
                             .Layer => {
                                 studio_menu_section(mut v, pal, "m-l-h1", "LAYER & MASKS")
@@ -4260,6 +4836,12 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                                 studio_menu_item(mut v, pal, "m-f-l3d", "3D Lighting", "Live", false, .AddLiveFilter(.Lighting3d))
                                 studio_hsep(mut v, pal, "m-f-sep")
                                 studio_menu_item(mut v, pal, "m-f-ewp", "Erase White Paper", "Apply", false, .ApplyDestructiveFilter(.EraseWhitePaper))
+                                studio_hsep(mut v, pal, "m-f-3d-sep")
+                                studio_menu_section(mut v, pal, "m-f-h2", "3D SURFACE DEFORMATION")
+                                studio_menu_item(mut v, pal, "m-f-3d-cyl", "3D Cylinder Wrap", "3D", false, .Apply3DDeform(.Cylinder))
+                                studio_menu_item(mut v, pal, "m-f-3d-sph", "3D Sphere Projection", "3D", false, .Apply3DDeform(.Sphere))
+                                studio_menu_item(mut v, pal, "m-f-3d-cl", "3D Cloth Folds", "3D", false, .Apply3DDeform(.ClothWave))
+                                studio_menu_item(mut v, pal, "m-f-3d-pt", "3D Perspective Plane", "3D", false, .Apply3DDeform(.PerspectiveTilt))
                             },
                             .Stylus => {
                                 let scfg: StylusConfig = Model.stylus_config(app.model)
@@ -4297,7 +4879,14 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                                 studio_menu_item(mut v, pal, "m-st-qr", "Export Brush/Palette QR Card", "QR", false, .ExportBrushPaletteQr)
                             },
                             .Preferences => {
-                                studio_menu_item(mut v, pal, "m-prefs-modal", "UI Preferences...", "", false, .OpenPreferences)
+                                studio_menu_item(mut v, pal, "m-prefs-modal", tr(app.lang, "UI Preferences..."), "", false, .OpenPreferences)
+                                studio_hsep(mut v, pal, "m-pref-s0")
+                                studio_menu_section(mut v, pal, "m-pref-h0", "LANGUAGE")
+                                studio_menu_item(mut v, pal, "m-lang-en", "English", "", app.lang == .English, .SetLanguage(.English))
+                                studio_menu_item(mut v, pal, "m-lang-fr", "Français", "", app.lang == .French, .SetLanguage(.French))
+                                studio_menu_item(mut v, pal, "m-lang-es", "Español", "", app.lang == .Spanish, .SetLanguage(.Spanish))
+                                studio_menu_item(mut v, pal, "m-lang-zh", "中文", "", app.lang == .Chinese, .SetLanguage(.Chinese))
+                                studio_menu_item(mut v, pal, "m-lang-ja", "日本語", "", app.lang == .Japanese, .SetLanguage(.Japanese))
                                 studio_hsep(mut v, pal, "m-pref-s1")
                                 studio_menu_section(mut v, pal, "m-pref-h1", "STUDIO THEME")
                                 studio_menu_item(mut v, pal, "m-theme-red", "Vampix Red", "", Model.theme(app.model) == .VampixRed, .SetTheme(.VampixRed))
@@ -4511,6 +5100,153 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
             }
         }
 
+        if app.show_blend_picker {
+            let cur_bm: BlendMode = Model.active_blend_mode(app.model)
+            v.stack("blend-picker-overlay", ui.Box.fill()) { mut v =>
+                v.rect("blend-picker-scrim", ui.Box.fill())
+                v.on_click(.ToggleBlendPicker)
+                v.decorative()
+                v.col("blend-picker-pos", ui.Box {
+                    w: .Fill, h: .Fill, align: .End, justify: .Start,
+                    style: v.style(ui.Style { pad: ui.Insets { top: 430.0, right: 12.0, bottom: 0.0, left: 0.0 } }),
+                }) { mut v =>
+                    v.scroll("blend-picker-card", ui.Box {
+                        w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 300.0 }, gap: 2.0,
+                        style: v.style(ui.Style {
+                            bg: .Some(pal.panel_bg),
+                            border_w: 1.0,
+                            border: .Some(pal.hairline),
+                            pad: ui.Insets.all(6.0),
+                            radius: 6.0,
+                        }),
+                    }) { mut v =>
+                        studio_menu_section(mut v, pal, "bm-hdr", "BLEND MODE")
+                        let bm: BlendMode = .Normal
+                        for bi in 0u64..32u64 {
+                            studio_menu_item(mut v, pal, "bm-opt-${bi}", blend_mode_name(bm), "", bm == cur_bm, .SetBlendMode(bm))
+                            bm = blend_mode_step(bm, 1i32)
+                        }
+                    }
+                }
+            }
+        }
+
+        if app.layer_ctx_idx is .Some(lci) {
+            if lci < app.model.document.layers.len() {
+                let is_vis: bool = app.model.document.layers[lci].visible
+                let is_lk: bool = app.model.document.layers[lci].locked
+                let top_pad: f32 = if app.layer_ctx_y > 540.0f32 { 540.0f32 } else if app.layer_ctx_y < 60.0f32 { 60.0f32 } else { app.layer_ctx_y }
+                v.stack("layer-ctx-overlay", ui.Box.fill()) { mut v =>
+                    v.rect("layer-ctx-scrim", ui.Box.fill())
+                    v.on_click(.CloseLayerCtx)
+                    v.decorative()
+                    v.col("layer-ctx-pos", ui.Box {
+                        w: .Fill, h: .Fill, align: .End, justify: .Start,
+                        style: v.style(ui.Style { pad: ui.Insets { top: top_pad, right: 16.0, bottom: 0.0, left: 0.0 } }),
+                    }) { mut v =>
+                        v.col("layer-ctx-card", ui.Box {
+                            w: .Fixed { pt: 215.0 }, h: .Hug, gap: 2.0,
+                            style: v.style(ui.Style {
+                                bg: .Some(pal.panel_bg),
+                                border_w: 1.0,
+                                border: .Some(pal.hairline),
+                                pad: ui.Insets.all(6.0),
+                                radius: 6.0,
+                            }),
+                        }) { mut v =>
+                            studio_menu_section(mut v, pal, "lctx-hdr", app.model.document.layers[lci].name)
+                            studio_menu_item(mut v, pal, "lctx-copy", "Copy the layer", "", false, .CopyLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-cut", "Cut the layer", "", false, .CutLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-paste", "Paste the layer", "", false, .PasteCopiedLayer)
+                            studio_hsep(mut v, pal, "lctx-s1")
+                            studio_menu_item(mut v, pal, "lctx-vis", if is_vis { "Hide the layer" } else { "Show the layer" }, "", !is_vis, .ToggleLayer(lci))
+                            studio_menu_item(mut v, pal, "lctx-lock", if is_lk { "Unlock the layer" } else { "Lock the layer" }, if is_lk { "ON" } else { "" }, is_lk, .ToggleLayerLocked(lci))
+                            studio_menu_item(mut v, pal, "lctx-dup", "Duplicate the layer", "", false, .DuplicateLayer)
+                            studio_menu_item(mut v, pal, "lctx-del", "Delete the layer", "", false, .DeleteLayer)
+                            studio_hsep(mut v, pal, "lctx-s2")
+                            studio_menu_item(mut v, pal, "lctx-fuse-bot", "Fuse with bottom layer", "", false, .MergeLayerDown(lci))
+                            studio_menu_item(mut v, pal, "lctx-fuse-top", "Fuse with top layer", "", false, .MergeLayerUp(lci))
+                            studio_menu_item(mut v, pal, "lctx-fuse-all", "Fuse with all layers", "", false, .FlattenAllLayers)
+                            studio_hsep(mut v, pal, "lctx-s3")
+                            studio_menu_item(mut v, pal, "lctx-mask", "Make layer a mask", "", false, .MakeLayerMask(lci))
+                        }
+                    }
+                }
+            }
+        }
+
+        if app.ref_open {
+            let rx: f32 = if app.ref_x < 56.0f32 { 56.0f32 } else if app.ref_x > 1080.0f32 { 1080.0f32 } else { app.ref_x }
+            let ry: f32 = if app.ref_y < 64.0f32 { 64.0f32 } else if app.ref_y > 680.0f32 { 680.0f32 } else { app.ref_y }
+            let rimg_w: f32 = (220.0f32 * app.ref_zoom).clamp(120.0f32, 420.0f32)
+            let rimg_h: f32 = if app.ref_w > 0u32 && app.ref_h > 0u32 {
+                (rimg_w * app.ref_h.to_f32() / app.ref_w.to_f32()).clamp(90.0f32, 340.0f32)
+            } else {
+                140.0f32
+            }
+            v.col("ref-win-pos", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                style: v.style(ui.Style {
+                    pad: ui.Insets { top: ry, right: 0.0, bottom: 0.0, left: rx },
+                    overlay: true,
+                    blocks_input: false,
+                }),
+            }) { mut v =>
+                v.col("ref-win-card", ui.Box {
+                    w: .Fixed { pt: rimg_w + 14.0f32 }, h: .Hug, gap: 4.0,
+                    style: v.style(ui.Style {
+                        bg: .Some(pal.panel_bg),
+                        border_w: 1.0,
+                        border: .Some(pal.accent),
+                        pad: ui.Insets.all(6.0),
+                        radius: 6.0,
+                    }),
+                }) { mut v =>
+                    v.row("ref-win-hdr", ui.Box {
+                        w: .Fill, h: .Fixed { pt: 22.0 }, gap: 4.0, align: .Center,
+                        style: v.style(ui.Style { bg: .Some(pal.chrome_grad_a), pad: ui.Insets.xy(4.0, 0.0), radius: 3.0 }),
+                    }) { mut v =>
+                        v.text("ref-win-title", "Reference", text_style(mut v, 10.5, pal.text))
+                        v.space()
+                        studio_stepper_btn(mut v, pal, "ref-load", "Load", .OpenRefImage)
+                        studio_stepper_btn(mut v, pal, "ref-pin", "Pin", .PinCanvasAsRef)
+                        studio_stepper_btn(mut v, pal, "ref-flip", if app.ref_flip_h { "Flip*" } else { "Flip" }, .RefWinFlipH)
+                        studio_stepper_btn(mut v, pal, "ref-zm", "-", .RefWinZoom(-0.2f32))
+                        studio_stepper_btn(mut v, pal, "ref-zp", "+", .RefWinZoom(0.2f32))
+                        studio_stepper_btn(mut v, pal, "ref-cls", "x", .ToggleRefWindow)
+                    }
+                    v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+                        match ev.kind {
+                            .Start => .Some(.RefWinDragStart(ev.x, ev.y)),
+                            .Move => .Some(.RefWinDragMove(ev.x, ev.y)),
+                            .End | .Cancel => .None,
+                        }
+                    })
+                    if app.ref_w > 0u32 && app.ref_h > 0u32 {
+                        v.row("ref-win-body", ui.Box {
+                            w: .Fixed { pt: rimg_w }, h: .Fixed { pt: rimg_h },
+                            style: v.style(ui.Style { bg: .Some(pal.card_bg), radius: 3.0 }),
+                        }) { mut v =>
+                            v.image("ref-win-img", ui.Size { w: rimg_w, h: rimg_h }, app.ref_img)
+                        }
+                        v.on_drag(|ev: ui.DragEvent| -> Option<Action> {
+                            match ev.kind {
+                                .Start | .Move => .Some(.RefWinPick(ev.x / rimg_w, ev.y / rimg_h)),
+                                .End | .Cancel => .None,
+                            }
+                        })
+                    } else {
+                        v.row("ref-win-empty", ui.Box {
+                            w: .Fixed { pt: rimg_w }, h: .Fixed { pt: 100.0 }, align: .Center, justify: .Center,
+                            style: v.style(ui.Style { bg: .Some(pal.card_bg), radius: 3.0 }),
+                        }) { mut v =>
+                            v.text("ref-empty-lbl", "Click Load or Pin Canvas", text_style(mut v, 11.0, pal.muted))
+                        }
+                    }
+                }
+            }
+        }
+
         if app.hovered_persona is .Some(hp) {
             v.col("persona-tooltip-wrap", ui.Box {
                 w: .Fill, h: .Fill, align: .Start, justify: .Start,
@@ -4530,7 +5266,7 @@ fn draw_workspace(app: Shell, mut v: ui.View<Action>) {
                         radius: 5.0,
                     }),
                 }) { mut v =>
-                    v.text("persona-tooltip-text", persona_tooltip(hp), text_style(mut v, 11.5, pal.tooltip_text))
+                    v.text("persona-tooltip-text", tr(app.lang, persona_tooltip(hp)), text_style(mut v, 11.5, pal.tooltip_text))
                     v.decorative()
                 }
                 v.decorative()
@@ -4964,6 +5700,40 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
             let (h, s, vv) = rgb_u8_to_hsv(app.model.brush_r, app.model.brush_g, app.model.brush_b)
             app.wheel_h = h; app.wheel_s = s; app.wheel_v = vv
         },
+        .ToggleBlendPicker => {
+            app.show_blend_picker = !app.show_blend_picker
+            app.open_menu = .None
+            app.layer_ctx_idx = .None
+        },
+        .SetBlendMode(bm) => {
+            apply(mut app.model, .SetBlendMode(bm))
+            app.show_blend_picker = false
+        },
+        .OpenLayerCtx(i, x, y) => {
+            apply(mut app.model, .SelectLayer(i))
+            app.layer_ctx_idx = .Some(i)
+            app.layer_ctx_x = x
+            app.layer_ctx_y = y
+            app.open_menu = .None
+            app.show_blend_picker = false
+        },
+        .CloseLayerCtx => {
+            app.layer_ctx_idx = .None
+        },
+        .CopyLayer(i) => { apply(mut app.model, .CopyLayer(i)); app.layer_ctx_idx = .None },
+        .CutLayer(i) => { apply(mut app.model, .CutLayer(i)); app.layer_ctx_idx = .None },
+        .PasteCopiedLayer => { apply(mut app.model, .PasteCopiedLayer); app.layer_ctx_idx = .None },
+        .ToggleLayerLocked(i) => { apply(mut app.model, .ToggleLayerLocked(i)); app.layer_ctx_idx = .None },
+        .MergeLayerDown(i) => { apply(mut app.model, .MergeLayerDown(i)); app.layer_ctx_idx = .None },
+        .MergeLayerUp(i) => { apply(mut app.model, .MergeLayerUp(i)); app.layer_ctx_idx = .None },
+        .FlattenAllLayers => { apply(mut app.model, .FlattenAllLayers); app.layer_ctx_idx = .None },
+        .MakeLayerMask(i) => { apply(mut app.model, .MakeLayerMask(i)); app.layer_ctx_idx = .None },
+        .SetLanguage(lg) => {
+            app.lang = lg
+            app.lang_dirty = true
+            app.open_menu = .None
+            app.model.status = "Language: ${lang_name(lg)}"
+        },
         .HoverTool(ht) => { app.hovered_tool = ht },
         .HoverPersona(hp) => { app.hovered_persona = hp },
         .LeftSplitStart(x) => {
@@ -4981,6 +5751,14 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
         .RightSplitMove(x) => {
             let nw: f32 = app.split_drag_start_w - (x - app.split_drag_start_x)
             app.right_dock_w = if nw < 220.0f32 { 220.0f32 } else if nw > 420.0f32 { 420.0f32 } else { nw }
+        },
+        .LayersSplitStart(y) => {
+            app.layers_split_start_y = y
+            app.layers_split_start_h = app.layers_panel_h
+        },
+        .LayersSplitMove(y) => {
+            let nh: f32 = app.layers_split_start_h + (y - app.layers_split_start_y)
+            app.layers_panel_h = if nh < 120.0f32 { 120.0f32 } else if nh > 560.0f32 { 560.0f32 } else { nh }
         },
         .SetStudioPreset(pr) => {
             app.studio_preset = pr
@@ -5157,6 +5935,56 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
             app.hover_y = y.to_f32() * app.model.zoom
             apply(mut app.model, .PointerMove(x, y))
         },
+        .ToggleRefWindow => {
+            app.ref_open = !app.ref_open
+            app.open_menu = .None
+        },
+        .OpenRefImage => {
+            app.pending_io = .OpenRefImage
+            app.open_menu = .None
+        },
+        .PinCanvasAsRef => {
+            if app.shown_w > 0u32 && app.shown_h > 0u32 && app.composite.len() >= app.shown_w.to_u64() * app.shown_h.to_u64() * 4u64 {
+                app.ref_rgba = app.composite.clone()
+                app.ref_w = app.shown_w
+                app.ref_h = app.shown_h
+                app.ref_img_dirty = true
+                app.ref_open = true
+                app.model.status = "Pinned canvas to Floating Reference Window"
+            }
+        },
+        .RefWinDragStart(x, y) => {
+            app.ref_drag_sx = x
+            app.ref_drag_sy = y
+            app.ref_drag_ox = app.ref_x
+            app.ref_drag_oy = app.ref_y
+        },
+        .RefWinDragMove(x, y) => {
+            app.ref_x = app.ref_drag_ox + (x - app.ref_drag_sx)
+            app.ref_y = app.ref_drag_oy + (y - app.ref_drag_sy)
+        },
+        .RefWinPick(u, vv) => {
+            if app.ref_w > 0u32 && app.ref_h > 0u32 {
+                let (r, g, b, a) = sample_ref_rgba(app.ref_rgba.view_of(), app.ref_w, app.ref_h, u, vv, app.ref_flip_h)
+                apply(mut app.model, .BrushColor(r, g, b, a))
+                let (h, s, val) = rgb_u8_to_hsv(r, g, b)
+                app.wheel_h = h
+                app.wheel_s = s
+                app.wheel_v = val
+                app.model.status = "Picked RGB(${r}, ${g}, ${b}) from Reference Window"
+            }
+        },
+        .RefWinZoom(dz) => {
+            let nz: f32 = app.ref_zoom + dz
+            app.ref_zoom = if nz < 0.5f32 { 0.5f32 } else if nz > 2.2f32 { 2.2f32 } else { nz }
+        },
+        .RefWinFlipH => {
+            app.ref_flip_h = !app.ref_flip_h
+        },
+        .ExportLivingArt => {
+            app.pending_io = .ExportLivingArt
+            app.open_menu = .None
+        },
         _ => apply(mut app.model, action),
     }
     move cmds
@@ -5164,6 +5992,11 @@ fn on_workspace(mut app: Shell, move action: Action, move cmds: ui.Cmds<Action>)
 
 fn flush_pending_io(mut app: Shell) -> bool needs { std.sys.Fs, ui.desktop.Host } {
     let saved_prefs: bool = false
+    if app.lang_dirty {
+        save_lang_pref(app.lang)
+        app.lang_dirty = false
+        saved_prefs = true
+    }
     if app.prefs_dirty {
         app.prefs_dirty = false
         save_tool_order_prefs(app.tool_order.view_of())
@@ -5195,10 +6028,12 @@ fn flush_pending_io(mut app: Shell) -> bool needs { std.sys.Fs, ui.desktop.Host 
             }
             true
         },
+        .OpenRefImage => { open_ref_image_file(mut app); true },
+        .ExportLivingArt => { export_living_artwork_file(mut app.model); true },
     }
-    // Periodic crash-recovery autosave (Milestone 11)
+    // Periodic crash-recovery autosave (Milestone 11): only when idle so it never stutters strokes or playback.
     let cur_rev: u64 = Model.revision(app.model)
-    if app.model.document.dirty && cur_rev >= app.autosave_rev + 8u64 {
+    if app.model.document.dirty && !app.model.drag_active && !app.model.anim_playing && cur_rev >= app.autosave_rev + 24u64 {
         app.autosave_rev = cur_rev
         let auto_bytes: Vec<u8> = encode_vmpx(app.model.document, app.model.history, false)
         let _ = try { std.sys.Fs.write(".vampix-autosave.vmpx", auto_bytes)?; true } catch { std.sys.IoError { .. } => false }
@@ -5264,6 +6099,37 @@ priv fn poll_vampix_inputs(
                         app.brush_input_ns = ev[i].t_ns
                         app.brush_lag_pending = true
                     }
+                }
+            }
+            // Right-click on any layer row opens the Layer Context Menu.
+            if k == ui.engine.EV_DOWN && ui.engine.button_from_mods(ev[i].mods) == ui.Button.Right && no_modal {
+                let wx: f32 = ev[i].a.to_f32() / 16.0f32
+                let wy: f32 = ev[i].b.to_f32() / 16.0f32
+                let layer_list_id = ui.key("root")
+                    .child("workspace")
+                    .child("main-zones")
+                    .child("studio-dock-frame")
+                    .child("studio-dock")
+                    .child("layer-list")
+                let n_layers: u64 = app.model.document.layers.len()
+                let hit_li: Option<u64> = for li in 0u64..n_layers {
+                    if w.rect_of(layer_list_id.child("layer-row-${li}")) is .Some(rr) {
+                        if wx >= rr.x && wx <= rr.x + rr.w && wy >= rr.y && wy <= rr.y + rr.h {
+                            break .Some(li)
+                        }
+                    }
+                } else {
+                    .None
+                }
+                if hit_li is .Some(li) {
+                    apply(mut app.model, .SelectLayer(li))
+                    app.layer_ctx_idx = .Some(li)
+                    app.layer_ctx_x = wx
+                    app.layer_ctx_y = wy
+                    app.open_menu = .None
+                    app.show_blend_picker = false
+                    mods_recomputed = true
+                    continue
                 }
             }
             // Zero-UI-rebuild fast path for continuous canvas painting drags:
@@ -5364,7 +6230,8 @@ priv fn poll_vampix_inputs(
                 .On { msg } => {
                     let sink = ui.dispatch_prepare(mut w)
                     let sink2 = on_workspace(mut app, move msg, move sink)
-                    ui.dispatch_commit(mut w, move sink2)
+                    ui.dispatch_enqueue(mut w, move sink2)
+                    ui.start_refresh_draft(mut w)
                     pump = .Draw
                 },
             }
@@ -5387,15 +6254,37 @@ fn run_app() -> u8 needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText { advance: 8.5f32 }
     let _ = sync_image(mut sh, mut app)
-    let tb_last_w: f32 = -1.0f32
-    let tb_left_id = ui.key("root").child("workspace").child("title-bar").child("title-bar-left")
     let open: bool = true
     while open {
-        let wait_ms: u64 = if app.model.drag_active { 1u64 } else { 4u64 }
+        // Adaptive event-loop sleep: 1ms while painting/dragging, 8ms during playback, 50ms when idle (low CPU/battery).
+        let wait_ms: u64 = if app.model.drag_active {
+            1u64
+        } else if app.model.anim_open && app.model.anim_playing {
+            8u64
+        } else {
+            50u64
+        }
         open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
             let (still_open, mods_changed) = poll_vampix_inputs(mut sh, wait_ms, mut into, mut w, mut app, text)
             let io_ran: bool = flush_pending_io(mut app)
+            let anim_stepped: bool = false
+            if app.model.anim_open && app.model.anim_playing {
+                let fps: u64 = if app.model.anim_fps == 0u32 { 24u64 } else { app.model.anim_fps.to_u64() }
+                let period_ns: u64 = 1000000000u64 / fps
+                app.anim_last_step_ns += wait_ms * 1000000u64
+                if app.anim_last_step_ns >= period_ns {
+                    app.anim_last_step_ns = 0u64
+                    if app.model.anim_mode == .Keyframes {
+                        let step_ms: i64 = (1000u64 / fps).to_i64()
+                        update(mut app.model, .AnimStepMs(if step_ms < 1i64 { 16i64 } else { step_ms }))
+                        anim_stepped = true
+                    } else if app.model.anim_frames.len() > 1u64 {
+                        update(mut app.model, .AnimStepFrame(1))
+                        anim_stepped = true
+                    }
+                }
+            }
             let rev_before_sync: u64 = app.shown_rev
             let size_changed: bool = sync_image(mut sh, mut app)
             if app.top_studio_tab == 1u8 && !app.model.drag_active && app.shown_rev != app.cached_hist_rev {
@@ -5403,7 +6292,7 @@ fn run_app() -> u8 needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
                 app.cached_hist_rev = app.shown_rev
                 w.invalidate()
             }
-            if io_ran || size_changed || mods_changed || app.shown_rev != rev_before_sync {
+            if io_ran || anim_stepped || size_changed || mods_changed || app.shown_rev != rev_before_sync {
                 w.invalidate()
             }
             still_open
@@ -5415,20 +6304,8 @@ fn run_app() -> u8 needs { ui.WindowHost, std.sys.Fs, ui.desktop.Host } {
             let want_blue_icon: bool = Model.theme(app.model) == .StudioBlue
             if want_blue_icon != app.icon_is_blue {
                 app.icon_is_blue = want_blue_icon
-                if want_blue_icon && app.logo_blue_rgba.len() == 96u64 * 96u64 * 4u64 {
-                    let _ = sh.set_window_icon(app.logo_blue_rgba.view_of(), 96u32, 96u32)
-                } else if app.logo_red_rgba.len() == 96u64 * 96u64 * 4u64 {
-                    let _ = sh.set_window_icon(app.logo_red_rgba.view_of(), 96u32, 96u32)
-                }
             }
             let kind = w.step_host_with(app, mut sh, draw_workspace)
-            if w.rect_of(tb_left_id) is .Some(tbr) {
-                if tbr.w != tb_last_w {
-                    let rects: [f32; 4] = [tbr.x, tbr.y, tbr.w, tbr.h]
-                    let _ = sh.set_titlebar(32.0f32, 0u32, rects)
-                    tb_last_w = tbr.w
-                }
-            }
             if !(kind is ui.engine.FrameKind.Idle) {
                 if sync_image(mut sh, mut app) {
                     w.invalidate()
