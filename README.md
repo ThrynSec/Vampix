@@ -7,7 +7,7 @@
 **A fast, native, open-source photo editor and digital illustration studio written in Blood.**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-d7263d.svg)](LICENSE)
-[![Language: Blood](https://img.shields.io/badge/Blood-0.0.25-1e1f24.svg)](#building-from-source)
+[![Language: Blood](https://img.shields.io/badge/Blood-0.0.30-1e1f24.svg)](#building-from-source)
 [![Status: Alpha](https://img.shields.io/badge/Status-Active%20Development-3898ec.svg)](#future-features)
 
 </div>
